@@ -182,7 +182,8 @@
     $('#reminders-enabled').disabled=!remoteAuthenticated;
     $('#cloud-login').classList.toggle('hidden',remoteAuthenticated);
     $('#cloud-logout').classList.toggle('hidden',!remoteAuthenticated);
-    $('#cloud-password').classList.toggle('hidden',remoteAuthenticated);
+    $('#cloud-username').parentElement.classList.toggle('hidden',remoteAuthenticated);
+    $('#cloud-password').parentElement.classList.toggle('hidden',remoteAuthenticated);
   }
   async function saveRemoteState() {
     if(!remoteAuthenticated||remoteLoading||state.demo)return false;
@@ -302,11 +303,12 @@
   $('#menu-toggle').addEventListener('click',()=>$('#sidebar').classList.toggle('open'));
   $('#account-open').addEventListener('click',()=>{updateAccountUI();$('#account-modal').showModal();});
   $('#cloud-login').addEventListener('click',async()=>{
+    const username=$('#cloud-username').value.trim();
     const password=$('#cloud-password').value;
-    if(!password){setCloudStatus('Ingresá la contraseña administradora configurada en Vercel.');return;}
+    if(!username||!password){setCloudStatus('Ingresá tu usuario y contraseña administradora.');return;}
     setCloudStatus('Conectando…');
     try{
-      const response=await fetch('/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password})});
+      const response=await fetch('/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username,password})});
       const result=await response.json().catch(()=>({}));
       if(!response.ok){setCloudStatus(result.error||'No se pudo iniciar sesión.');return;}
       remoteAuthenticated=true;const synced=await loadRemoteState();if(!synced){remoteAuthenticated=false;await fetch('/api/auth/logout',{method:'POST'}).catch(()=>{});updateAccountUI();return;}updateAccountUI();$('#cloud-password').value='';showToast('Conectado a Neon.');
