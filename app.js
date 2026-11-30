@@ -268,6 +268,17 @@
       if(sync.dirty&&!state.demo&&sync.version&&sync.version===result.version){
         render();const saved=await saveRemoteState();updateAccountUI();refreshWhatsappStatus();return saved;
       }
+      // Este dispositivo nunca sincronizó y tiene datos reales: se combinan con los de Neon
+      // en lugar de descartarlos (alumnos y pagos por id; si un alumno está en los dos, gana este dispositivo).
+      if(!state.demo&&!sync.version&&(state.students.length||state.payments.length)){
+        const remote=normalizeState(result.data);
+        const byId=(remoteList,localList)=>{const map=new Map(remoteList.map(x=>[x.id,x]));localList.forEach(x=>map.set(x.id,x));return [...map.values()];};
+        state={students:byId(remote.students,state.students),payments:byId(remote.payments,state.payments),settings:{...remote.settings},demo:false};
+        sync={version:result.version,dirty:true};saveSync();storeLocal();render();
+        const saved=await saveRemoteState();
+        setCloudStatus('Se combinaron los datos de este dispositivo con los de Neon.');
+        updateAccountUI();refreshWhatsappStatus();return saved;
+      }
       const discarded=sync.dirty&&!state.demo;
       adoptRemote(result.data,result.version);
       setCloudStatus(discarded?'Había cambios en otro dispositivo: se cargó la versión de Neon.':'Conectado a Neon. Los datos están sincronizados.');
