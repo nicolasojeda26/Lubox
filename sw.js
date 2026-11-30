@@ -1,5 +1,5 @@
 // Red primero: siempre se usa la última versión publicada y la copia guardada solo se usa sin conexión.
-const CACHE = 'lubox-cross-shell-v4';
+const CACHE = 'lubox-cross-shell-v5';
 const FILES = ['./', './index.html', './styles.css', './features.css', './app.js', './lib/phone.js', './manifest.webmanifest', './assets/lubox-logo.jpg', './assets/lubox-app-icon-192.svg', './assets/lubox-app-icon-512.svg'];
 self.addEventListener('install', event => event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(FILES)).then(() => self.skipWaiting())));
 self.addEventListener('activate', event => event.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(key => key.startsWith('lubox-cross-') && key !== CACHE).map(key => caches.delete(key)))).then(() => self.clients.claim())));

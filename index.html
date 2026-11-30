@@ -22,7 +22,23 @@
   <script src="lib/phone.js" defer></script>
   <script src="app.js" defer></script>
 </head>
-<body>
+<body class="auth-checking">
+  <section class="login-screen" id="login-screen" aria-labelledby="login-title">
+    <div class="login-card">
+      <div class="login-brand"><img src="assets/lubox-logo.jpg" alt="" /><div><b>LUBOX <i>CROSS</i></b><span>Control de cuotas</span></div></div>
+      <div class="eyebrow"><span></span> ACCESO PRIVADO</div>
+      <h1 id="login-title">Iniciá sesión</h1>
+      <p class="login-sub">Ingresá con tu usuario y contraseña para ver tus alumnos, cuotas y avisos.</p>
+      <form id="login-form" novalidate>
+        <label class="field">Usuario<input id="login-username" name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="Tu usuario" required /></label>
+        <label class="field">Contraseña<span class="password-wrap"><input id="login-password" name="password" type="password" autocomplete="current-password" placeholder="Tu contraseña" required /><button class="password-toggle" id="login-toggle" type="button" aria-label="Mostrar contraseña">Mostrar</button></span></label>
+        <p class="login-error" id="login-error" role="alert" aria-live="polite"></p>
+        <button class="button button-primary login-submit" id="login-submit" type="submit">Ingresar <span>→</span></button>
+      </form>
+      <p class="login-foot">¿Olvidaste la contraseña? Pedísela a quien administra el sistema.</p>
+    </div>
+    <p class="login-checking" id="login-checking">Cargando…</p>
+  </section>
   <div class="app-shell">
     <aside class="sidebar" id="sidebar">
       <a class="brand" href="#inicio" aria-label="Lubox Cross inicio">
@@ -98,5 +114,6 @@
 
   <dialog class="modal install-guide" id="install-modal"><div class="modal-head"><div><div class="eyebrow"><span></span> LUBOX EN TU BOLSILLO</div><h2>Instalá la app</h2></div><button class="close-button" type="button" data-close aria-label="Cerrar">×</button></div><section class="install-platform hidden" id="install-android"><h3>Android</h3><p id="android-auto-copy">Instalá Lubox Cross en la pantalla de inicio para abrirla como una app.</p><ol id="android-steps"><li>Abrí esta página con Chrome.</li><li>Tocá <b>Instalar app</b> o el menú <b>⋮</b>.</li><li>Elegí <b>Instalar aplicación</b> o <b>Añadir a pantalla de inicio</b>.</li></ol><button class="button button-primary hidden" id="start-install" type="button">Instalar en Android <span>↓</span></button></section><section class="install-platform hidden" id="install-iphone"><h3>iPhone / iOS</h3><ol><li>Abrí esta página en <b>Safari</b>.</li><li>Tocá <b>Compartir</b> <span aria-label="Compartir">□↑</span>.</li><li>Elegí <b>Añadir a pantalla de inicio</b>.</li><li>Confirmá con <b>Añadir</b>.</li></ol><p>Después abrí Lubox Cross desde el ícono que aparecerá en tu pantalla de inicio.</p></section><section class="install-platform hidden" id="install-desktop"><h3>Computadora</h3><p>Usá el ícono de instalación en la barra de direcciones o el menú del navegador y elegí <b>Instalar Lubox Cross</b>.</p></section><p class="install-footnote">Necesitás abrir la app desde su dirección web segura (HTTPS). La instalación crea un acceso directo como app; no es una descarga desde Google Play o App Store.</p></dialog>
   <dialog class="modal" id="account-modal"><form id="account-form" method="dialog"><div class="modal-head"><div><div class="eyebrow"><span></span> CUENTA Y AVISOS</div><h2>Recordatorios</h2></div><button class="close-button" type="button" data-close aria-label="Cerrar">×</button></div><p class="sync-state" id="cloud-status">Los datos se guardan en este dispositivo. Al publicar en Vercel, podés iniciar sesión para sincronizarlos con Neon.</p><div class="form-grid"><label class="field full">Usuario<input id="cloud-username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="Usuario administrador" /></label><label class="field full">Contraseña administradora<input id="cloud-password" type="password" autocomplete="current-password" placeholder="Contraseña configurada en Vercel" /></label><div class="field full"><button class="button button-outline" id="cloud-login" type="button">Iniciar sesión y sincronizar</button> <button class="button button-quiet hidden" id="cloud-logout" type="button">Cerrar sesión</button><div class="help-copy">La sesión es privada. La conexión a Neon y sus credenciales quedan en el servidor.</div></div><label class="setting-toggle field full"><input id="reminders-enabled" type="checkbox" /><span>Activar recordatorios automáticos por WhatsApp</span></label><label class="field full">Avisar cuando la cuota supere<input id="reminder-days" type="number" min="0" max="180" step="1" value="14" /><span class="help-copy">días de atraso (0 = al día siguiente del vencimiento). Se revisa todos los días a las 10:00 y se manda un solo aviso por cada vencimiento.</span></label><div class="field full hidden" id="whatsapp-panel"><div class="wa-head"><b>Conexión con WhatsApp</b><button class="button button-outline" id="whatsapp-run" type="button">Revisar y enviar ahora</button></div><div class="wa-config" id="whatsapp-config"><span class="wa-line">Consultando…</span></div><b class="wa-subtitle">Últimos avisos</b><ul class="wa-log" id="whatsapp-log"></ul></div></div><div class="modal-actions"><button class="button button-quiet" type="button" data-close>Cancelar</button><button class="button button-primary" type="submit">Guardar configuración <span>→</span></button></div></form></dialog>
+  <div class="offline-banner" id="offline-banner" role="status">Sin conexión · trabajando con los datos de este dispositivo</div>
 </body>
 </html>

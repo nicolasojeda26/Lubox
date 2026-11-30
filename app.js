@@ -214,10 +214,11 @@
     $('#reminders-enabled').checked=Boolean(state.settings?.whatsappRemindersEnabled);
     $('#reminder-days').value=reminderThreshold();
     $('#reminders-enabled').disabled=!remoteAuthenticated;
-    $('#cloud-login').classList.toggle('hidden',remoteAuthenticated);
+    $('#cloud-login').classList.add('hidden');
     $('#cloud-logout').classList.toggle('hidden',!remoteAuthenticated);
-    $('#cloud-username').parentElement.classList.toggle('hidden',remoteAuthenticated);
-    $('#cloud-password').parentElement.classList.toggle('hidden',remoteAuthenticated);
+    $('#cloud-username').parentElement.classList.add('hidden');
+    $('#cloud-password').parentElement.classList.add('hidden');
+    $('#reset-demo')?.classList.toggle('hidden',remoteAuthenticated);
     $('#whatsapp-panel').classList.toggle('hidden',!remoteAuthenticated);
   }
   function adoptRemote(data,version) {
@@ -240,7 +241,7 @@
         return false;
       }
       if(!response.ok){
-        if(response.status===401){remoteAuthenticated=false;setCloudStatus('La sesión venció. Iniciá sesión de nuevo; los cambios quedan guardados en este dispositivo.');}
+        if(response.status===401){remoteAuthenticated=false;setCloudStatus('La sesión venció. Iniciá sesión de nuevo; los cambios quedan guardados en este dispositivo.');showLogin('La sesión venció. Ingresá de nuevo: los cambios quedaron guardados en este dispositivo.');}
         else setCloudStatus(result.error||'No se pudo sincronizar con Neon. Los cambios quedan en este dispositivo.');
         updateAccountUI();return false;
       }
@@ -289,14 +290,42 @@
     sync={version:null,dirty:true};saveSync();storeLocal();render();
     const saved=await saveRemoteState();updateAccountUI();refreshWhatsappStatus();return saved;
   }
+  // ---- Pantalla de inicio de sesión ----
+  function setAuthMode(mode) {
+    document.body.classList.remove('auth-checking','authenticated','offline-local');
+    if(mode)document.body.classList.add(mode);
+  }
+  function showLogin(message='') {
+    setAuthMode('');
+    $('#login-error').textContent=message;
+    $$('dialog[open]').forEach(d=>d.close());
+    setTimeout(()=>($('#login-username').value?$('#login-password'):$('#login-username')).focus(),50);
+  }
+  async function login(username,password) {
+    const response=await fetch('/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username,password})});
+    const result=await response.json().catch(()=>({}));
+    if(!response.ok)throw new Error(response.status===401?'Usuario o contraseña incorrectos.':(result.error||'No se pudo iniciar sesión.'));
+    remoteAuthenticated=true;
+    setAuthMode('authenticated');
+    await loadRemoteState();
+    updateAccountUI();refreshWhatsappStatus();
+  }
   async function setupRemoteSync() {
-    try{
-      const response=await fetch('/api/auth/session',{cache:'no-store'});if(!response.ok)return;
-      const result=await response.json();
-      if(result.authenticated){remoteAuthenticated=true;if(!(await loadRemoteState()))remoteAuthenticated=false;}
-      else setCloudStatus('Modo local. Iniciá sesión con la contraseña administradora para sincronizar con Neon.');
+    let response;
+    try{response=await fetch('/api/auth/session',{cache:'no-store'});}
+    catch(e){
+      // Sin internet: quien ya usó la app en este dispositivo puede seguir viendo sus datos.
+      if(sync.version){setAuthMode('offline-local');setCloudStatus('Sin conexión. Los cambios se guardan en este dispositivo y se suben al volver la conexión.');}
+      else showLogin('No hay conexión a internet. Conectate para ingresar.');
+      return;
+    }
+    if(response.status===404){setAuthMode('offline-local');setCloudStatus('Modo local: esta copia no tiene servidor.');return;}
+    const result=await response.json().catch(()=>({}));
+    if(result.authenticated){
+      remoteAuthenticated=true;setAuthMode('authenticated');
+      if(!(await loadRemoteState()))setCloudStatus('No se pudieron cargar los datos de Neon. Se muestran los de este dispositivo.');
       updateAccountUI();
-    }catch(e){setCloudStatus('Modo local. La sincronización se activa al publicar en Vercel con Neon.');}
+    }else showLogin();
   }
 
   // ---- Panel de WhatsApp ----
@@ -446,6 +475,21 @@
   $('#menu-toggle').addEventListener('click',()=>$('#sidebar').classList.toggle('open'));
   function openAccount(){updateAccountUI();$('#account-modal').showModal();refreshWhatsappStatus();}
   $('#account-open').addEventListener('click',openAccount);
+  $('#login-form').addEventListener('submit',async e=>{
+    e.preventDefault();
+    const username=$('#login-username').value.trim(),password=$('#login-password').value;
+    if(!username){$('#login-error').textContent='Escribí tu usuario.';$('#login-username').focus();return;}
+    if(!password){$('#login-error').textContent='Escribí tu contraseña.';$('#login-password').focus();return;}
+    const button=$('#login-submit');button.disabled=true;button.firstChild.textContent='Ingresando… ';$('#login-error').textContent='';
+    try{await login(username,password);$('#login-password').value='';showToast('¡Hola! Ya podés usar Lubox.');}
+    catch(err){$('#login-error').textContent=err.message==='Failed to fetch'?'No hay conexión. Revisá internet y probá de nuevo.':err.message;$('#login-password').select();}
+    finally{button.disabled=false;button.firstChild.textContent='Ingresar ';}
+  });
+  $('#login-toggle').addEventListener('click',()=>{
+    const input=$('#login-password'),show=input.type==='password';
+    input.type=show?'text':'password';$('#login-toggle').textContent=show?'Ocultar':'Mostrar';
+    $('#login-toggle').setAttribute('aria-label',show?'Ocultar contraseña':'Mostrar contraseña');input.focus();
+  });
   $('#cloud-login').addEventListener('click',async()=>{
     const username=$('#cloud-username').value.trim();
     const password=$('#cloud-password').value;
@@ -461,7 +505,7 @@
   $('#cloud-logout').addEventListener('click',async()=>{
     if(sync.dirty)await saveRemoteState();
     if(sync.dirty&&!confirm('Hay cambios que todavía no se subieron a Neon. ¿Cerrar sesión igual? Quedan guardados en este dispositivo.'))return;
-    await fetch('/api/auth/logout',{method:'POST'}).catch(()=>{});remoteAuthenticated=false;whatsappLog=new Map();updateAccountUI();render();setCloudStatus('Sesión cerrada. Los cambios nuevos quedan en este dispositivo.');
+    await fetch('/api/auth/logout',{method:'POST'}).catch(()=>{});remoteAuthenticated=false;whatsappLog=new Map();updateAccountUI();render();setCloudStatus('Sesión cerrada.');showLogin();
   });
   $('#account-form').addEventListener('submit',e=>{
     e.preventDefault();const days=Number($('#reminder-days').value);
@@ -555,7 +599,10 @@
   window.addEventListener('hashchange',()=>{const name=location.hash.slice(1);if(['inicio','alumnos','cuotas','comprobantes'].includes(name))setView(name)});
   const initial=location.hash.slice(1);setView(['inicio','alumnos','cuotas','comprobantes'].includes(initial)?initial:'inicio');render();
   updateAccountUI();setupRemoteSync();
-  window.addEventListener('online',()=>{if(remoteAuthenticated&&!state.demo&&sync.dirty)saveRemoteState();});
+  window.addEventListener('online',()=>{
+    if(document.body.classList.contains('offline-local')&&!remoteAuthenticated){setupRemoteSync();return;}
+    if(remoteAuthenticated&&!state.demo&&sync.dirty)saveRemoteState();
+  });
   document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden'&&remoteAuthenticated&&sync.dirty)saveRemoteState();});
   if(isStandalone())$('#install-app').classList.add('hidden');
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('./sw.js').catch(()=>{});
