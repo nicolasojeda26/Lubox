@@ -1,9 +1,18 @@
 (() => {
   const STORAGE_KEY = 'lubox-cross-v1';
+  const SYNC_KEY = 'lubox-cross-sync';
   const DB_NAME = 'lubox-cross-files';
+  const BILLING_DAYS = 30;
+  const {normalizePhone, formatPhone} = window.LuboxPhone;
   let remoteAuthenticated = false;
   let remoteLoading = false;
+  let remoteSaving = false;
+  let saveAgain = false;
+  let changeSeq = 0;
   let cloudSaveTimer = null;
+  let sync = loadSync();
+  let whatsappLog = new Map();
+  const receiptUrls = new Map();
   let state = loadState();
   let selectedFile = null;
   let selectedPreviewUrl = null;
@@ -37,9 +46,14 @@
     return {students,payments,settings:defaultSettings(),demo:true};
   }
   function defaultSettings() { return {whatsappRemindersEnabled:false,reminderDays:14}; }
+  function loadSync() { try { return {version:null,dirty:false,...JSON.parse(localStorage.getItem(SYNC_KEY)||'{}')}; } catch { return {version:null,dirty:false}; } }
+  function saveSync() { try { localStorage.setItem(SYNC_KEY,JSON.stringify(sync)); } catch {} }
+  function storeLocal() { try { localStorage.setItem(STORAGE_KEY,JSON.stringify(state)); return true; } catch { showToast('El almacenamiento del dispositivo está lleno: no se pudo guardar.'); return false; } }
   function normalizeState(value) {
+    value.students=Array.isArray(value.students)?value.students:[];
+    value.payments=Array.isArray(value.payments)?value.payments:[];
     value.settings={...defaultSettings(),...(value.settings||{})};
-    value.students.forEach(s=>{s.whatsappOptIn=Boolean(s.whatsappOptIn);s.lastReminderForDueDate=s.lastReminderForDueDate||'';});
+    value.students.forEach(s=>{s.whatsappOptIn=Boolean(s.whatsappOptIn);delete s.lastReminderForDueDate;});
     if(typeof value.demo!=='boolean')value.demo=!(value.students.some(s=>!/^s[1-7]$/.test(s.id))||value.payments.some(p=>!/^p[1-4]$/.test(p.id)));
     return value;
   }
@@ -48,10 +62,11 @@
     const fresh = seedState(); localStorage.setItem(STORAGE_KEY, JSON.stringify(fresh)); return fresh;
   }
   function persist() {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-    if(remoteAuthenticated&&!remoteLoading&&!state.demo){
-      clearTimeout(cloudSaveTimer);cloudSaveTimer=setTimeout(saveRemoteState,650);
-    }
+    storeLocal();
+    if(state.demo)return;
+    changeSeq++;
+    if(!sync.dirty){sync.dirty=true;saveSync();}
+    if(remoteAuthenticated&&!remoteLoading){clearTimeout(cloudSaveTimer);cloudSaveTimer=setTimeout(saveRemoteState,650);}
   }
   function escapeHTML(value = '') { return String(value).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
   function formatDate(iso) {
@@ -68,12 +83,13 @@
   function dueISO(student) {
     if (!student.lastPayment) return '';
     const [y,m,d] = student.lastPayment.split('-').map(Number);
-    const date = new Date(y,m-1,d); date.setDate(date.getDate()+30); return localISO(date);
+    return new Date(Date.UTC(y,m-1,d+Math.max(1,Number(student.billingDays)||BILLING_DAYS))).toISOString().slice(0,10);
   }
+  function reminderThreshold() { const v=Number(state.settings?.reminderDays); return Number.isFinite(v)?Math.max(0,Math.min(180,Math.round(v))):14; }
   function studentStatus(student) {
     if (!student.lastPayment) return {key:'unpaid',label:'Sin pagos',detail:'Sin pagos registrados'};
     const overdue = dayDiff(dueISO(student));
-    const threshold=Math.max(1,Number(state.settings?.reminderDays)||14);
+    const threshold=reminderThreshold();
     if (overdue > threshold) return {key:'late',label:'Atrasada',detail:`${overdue} días de atraso`};
     if (overdue > 0) return {key:'grace',label:'Vencida',detail:`${overdue} ${overdue === 1 ? 'día' : 'días'} de atraso`};
     if (overdue >= -7) return {key:'soon',label:overdue === 0 ? 'Vence hoy' : 'Vence pronto',detail:overdue === 0 ? 'Vence hoy' : `Vence en ${Math.abs(overdue)} días`};
@@ -86,26 +102,31 @@
   function initials(name='?') { return name.trim().split(/\s+/).slice(0,2).map(x=>x[0]||'').join('').toUpperCase(); }
   function person(student, index=0) {
     const avatarClass=['','pinkish','yellowish'][index%3];
-    return `<div class="person"><span class="person-avatar ${avatarClass}">${escapeHTML(initials(student.name))}</span><span class="person-info"><b>${escapeHTML(student.name)}</b><small>${escapeHTML(student.phone||'Sin teléfono')}</small></span></div>`;
-  }
-  function whatsappNumber(raw='') {
-    const source=String(raw).trim();
-    let digits=String(raw).replace(/\D/g,'');
-    if(source.startsWith('+'))return digits;
-    if(digits.startsWith('00'))return digits.slice(2);
-    if(digits.startsWith('54'))return digits;
-    digits=digits.replace(/^0+/, '').replace(/^15/, '');
-    return digits?`549${digits}`:'';
+    return `<div class="person"><span class="person-avatar ${avatarClass}">${escapeHTML(initials(student.name))}</span><span class="person-info"><b>${escapeHTML(student.name)}</b><small>${escapeHTML(student.phone?formatPhone(normalizePhone(student.phone)||student.phone):'Sin teléfono')}</small></span></div>`;
   }
   function whatsappLink(student) {
-    const number=whatsappNumber(student.phone);if(!number)return '';
+    const number=normalizePhone(student.phone);if(!number)return '';
     const overdue=Math.max(0,dayDiff(dueISO(student)));
     const message=`Hola ${student.name}, te escribimos de Lubox Cross: tu cuota figura vencida hace ${overdue} días. Cuando puedas, envianos el comprobante o escribinos si ya abonaste. ¡Gracias!`;
     return `https://wa.me/${number}?text=${encodeURIComponent(message)}`;
   }
+  // Botón para escribirle a mano desde el WhatsApp del celular (no depende del aviso automático).
   function whatsappAction(student) {
-    if(!student.whatsappOptIn||!student.phone||studentStatus(student).key!=='late')return '';
-    return `<a class="row-action" title="Abrir WhatsApp con un aviso" href="${escapeHTML(whatsappLink(student))}" target="_blank" rel="noopener">☏</a>`;
+    const key=studentStatus(student).key;
+    if(!['grace','late'].includes(key))return '';
+    const link=whatsappLink(student);if(!link)return '';
+    return `<a class="row-action" title="Escribirle por WhatsApp" href="${escapeHTML(link)}" target="_blank" rel="noopener">☏</a>`;
+  }
+  const DELIVERY_LABELS={accepted:'Aviso enviado',sent:'Aviso enviado',delivered:'Aviso entregado',read:'Aviso leído',failed:'Aviso fallido'};
+  function reminderBadge(student) {
+    if(!student.whatsappOptIn)return '<small class="reminder-note">Sin aviso automático (no aceptó)</small>';
+    if(!normalizePhone(student.phone))return '<small class="reminder-note warn">Teléfono inválido para WhatsApp</small>';
+    const entry=whatsappLog.get(`${student.id}|${dueISO(student)}`);
+    if(!entry)return state.settings.whatsappRemindersEnabled?'<small class="reminder-note">Aviso automático pendiente</small>':'<small class="reminder-note">Avisos automáticos desactivados</small>';
+    const failed=entry.status==='failed'||entry.delivery_status==='failed';
+    const label=failed?'Aviso fallido':DELIVERY_LABELS[entry.delivery_status]||(entry.status==='pending'?'Enviando aviso…':'Aviso enviado');
+    const when=entry.sent_at?` · ${new Date(entry.sent_at).toLocaleDateString('es-AR',{day:'2-digit',month:'2-digit'})}`:'';
+    return `<small class="reminder-note ${failed?'warn':'ok'}" title="${escapeHTML(entry.delivery_error||entry.error||'')}">${label}${when}</small>`;
   }
   function paymentStudent(payment) { return state.students.find(s=>s.id===payment.studentId); }
   function sortedPayments() { return [...state.payments].sort((a,b)=>b.date.localeCompare(a.date)); }
@@ -116,17 +137,19 @@
     $('#stat-total').textContent=state.students.length; $('#stat-current').textContent=counts.current;
     $('#stat-soon').textContent=counts.soon; $('#stat-late').textContent=counts.late;
     $('#late-count').textContent=counts.late; $('#nav-students').textContent=state.students.length;
-    const whatsappReady=state.students.filter(s=>studentStatus(s).key==='late'&&s.phone&&s.whatsappOptIn).length;
+    const whatsappReady=state.students.filter(s=>studentStatus(s).key==='late'&&s.whatsappOptIn&&normalizePhone(s.phone)).length;
     $('#whatsapp-count').textContent=whatsappReady;$('#whatsapp-count').classList.toggle('hidden',whatsappReady===0);
-    const threshold=Math.max(1,Number(state.settings?.reminderDays)||14);
-    $('#late-caption').textContent=`Más de ${threshold} días desde su vencimiento`;
-    $('#late-empty-caption').textContent=`No hay cuotas con más de ${threshold} días de atraso.`;
+    const threshold=reminderThreshold();
+    const lateText=threshold===0?'Cuota vencida':`Más de ${threshold} ${threshold===1?'día':'días'} de vencida`;
+    $('#late-caption').textContent=threshold===0?'Desde el día siguiente al vencimiento':`Más de ${threshold} ${threshold===1?'día':'días'} desde su vencimiento`;
+    $('#late-empty-caption').textContent=threshold===0?'No hay cuotas vencidas.':`No hay cuotas con más de ${threshold} ${threshold===1?'día':'días'} de atraso.`;
+    $('#stat-late-caption').textContent=lateText;
     renderLate(); renderRecent(); renderStudents(); renderDues(); renderReceipts(); renderPaymentSelect();
     $('#today-label').textContent=new Date().toLocaleDateString('es-AR',{weekday:'short',day:'numeric',month:'short',year:'numeric'}).replace('.', '');
   }
   function renderLate() {
     const late=state.students.filter(s=>studentStatus(s).key==='late').sort((a,b)=>dayDiff(dueISO(b))-dayDiff(dueISO(a)));
-    $('#late-table').innerHTML=late.slice(0,5).map((s,i)=>`<tr><td>${person(s,i)}</td><td>${escapeHTML(s.plan||'—')}</td><td>${formatDate(dueISO(s))}</td><td class="late-days">${studentStatus(s).detail}</td><td>${whatsappAction(s)}<button class="row-action" title="Registrar pago" data-pay="${s.id}">＋</button></td></tr>`).join('');
+    $('#late-table').innerHTML=late.slice(0,5).map((s,i)=>`<tr><td>${person(s,i)}</td><td>${escapeHTML(s.plan||'—')}</td><td>${formatDate(dueISO(s))}</td><td class="late-days">${studentStatus(s).detail}<br>${reminderBadge(s)}</td><td>${whatsappAction(s)}<button class="row-action" title="Registrar pago" data-pay="${s.id}">＋</button></td></tr>`).join('');
     $('#late-empty').classList.toggle('hidden',late.length>0); $('.attention-panel .table-wrap').classList.toggle('hidden',late.length===0);
   }
   function paymentRow(p, compact=false) {
@@ -142,7 +165,12 @@
   }
   function filterStudents(query, filter) {
     const q=query.trim().toLocaleLowerCase('es');
-    return state.students.filter(s=>(!q||`${s.name} ${s.phone}`.toLocaleLowerCase('es').includes(q))&&(filter==='all'||studentStatus(s).key===filter));
+    const qDigits=q.replace(/\D/g,'');
+    return state.students.filter(s=>{
+      const text=normalize(`${s.name} ${s.plan||''}`);
+      const matches=!q||text.includes(normalize(q))||(qDigits.length>=3&&String(s.phone||'').replace(/\D/g,'').includes(qDigits));
+      return matches&&(filter==='all'||studentStatus(s).key===filter);
+    });
   }
   function renderStudents() {
     const search=$('#student-search').value,filter=$('#student-filter').value,rows=filterStudents(search,filter);
@@ -150,8 +178,8 @@
   }
   function renderDues() {
     const counts={current:0,soon:0,grace:0,late:0,unpaid:0}; state.students.forEach(s=>counts[studentStatus(s).key]++);
-    const threshold=Math.max(1,Number(state.settings?.reminderDays)||14);
-    $('#due-summary').innerHTML=`<div class="sum-current"><b>${counts.current}</b><span>Al día</span></div><div class="sum-soon"><b>${counts.soon}</b><span>Vencen en 7 días</span></div><div class="sum-grace"><b>${counts.grace}</b><span>Vencidas · período de gracia</span></div><div class="sum-late"><b>${counts.late}</b><span>Más de ${threshold} días</span></div>`;
+    const threshold=reminderThreshold();
+    $('#due-summary').innerHTML=`<div class="sum-current"><b>${counts.current}</b><span>Al día</span></div><div class="sum-soon"><b>${counts.soon}</b><span>Vencen en 7 días</span></div><div class="sum-grace"><b>${counts.grace}</b><span>Vencidas · período de gracia</span></div><div class="sum-late"><b>${counts.late}</b><span>${threshold===0?'Vencidas':`Más de ${threshold} días`}</span></div>`;
     const rows=filterStudents($('#due-search').value,$('#due-filter').value);
     $('#due-table').innerHTML=rosterRows(rows,'dues'); $('#dues-empty').classList.toggle('hidden',rows.length>0); $('.roster-panel .table-wrap',$('#view-cuotas')).classList.toggle('hidden',rows.length===0);
   }
@@ -164,13 +192,19 @@
     const q=$('#payment-search').value.trim().toLocaleLowerCase('es');
     const list=sortedPayments().filter(p=>{const s=paymentStudent(p);return s&&(!q||s.name.toLocaleLowerCase('es').includes(q));});
     $('#payment-total').textContent=`${list.length} ${list.length===1?'pago':'pagos'}`;
-    $('#receipt-list').innerHTML=list.map(p=>{const s=paymentStudent(p);const thumb=p.receiptId?`<img class="receipt-thumb" data-image="${escapeHTML(p.receiptId)}" alt="Abrir comprobante" />`:'<span class="receipt-placeholder">▧</span>';return `<div class="receipt-row">${thumb}<div class="receipt-info"><b>${escapeHTML(s.name)}</b><span>${formatDate(p.date)}${p.note?` · ${escapeHTML(p.note)}`:''}</span></div><span class="receipt-amount">${money(p.amount)}</span>${p.receiptId?`<button class="receipt-detail" data-image="${escapeHTML(p.receiptId)}">Ver foto ↗</button>`:''}</div>`;}).join('');
+    $('#receipt-list').innerHTML=list.map(p=>{const s=paymentStudent(p);const thumb=p.receiptId?`<img class="receipt-thumb" data-image="${escapeHTML(p.receiptId)}" alt="Abrir comprobante" />`:'<span class="receipt-placeholder">▧</span>';return `<div class="receipt-row">${thumb}<div class="receipt-info"><b>${escapeHTML(s.name)}</b><span>${formatDate(p.date)}${p.note?` · ${escapeHTML(p.note)}`:''}</span></div><span class="receipt-amount">${money(p.amount)}</span>${p.receiptId?`<button class="receipt-detail" data-image="${escapeHTML(p.receiptId)}">Ver foto ↗</button>`:''}<button class="row-action receipt-delete" title="Eliminar pago" data-delete-payment="${escapeHTML(p.id)}">×</button></div>`;}).join('');
     $('#receipts-empty').classList.toggle('hidden',list.length>0); $('#receipt-list').classList.toggle('hidden',list.length===0);
-    list.filter(p=>p.receiptId).forEach(async p=>{const img=$(`[data-image="${p.receiptId}"]`,$('#receipt-list'));if(img&&img.tagName==='IMG'){const blob=await getFile(p.receiptId);if(blob){img.src=URL.createObjectURL(blob);img.dataset.loaded='1';}}});
+    list.filter(p=>p.receiptId).forEach(async p=>{const img=$(`img[data-image="${p.receiptId}"]`,$('#receipt-list'));if(!img)return;const url=await receiptUrl(p.receiptId);if(url){img.src=url;img.dataset.loaded='1';}else img.replaceWith(Object.assign(document.createElement('span'),{className:'receipt-placeholder',title:'La foto quedó guardada en otro dispositivo',textContent:'▧'}));});
   }
 
   function openDB() { return new Promise((resolve,reject)=>{const req=indexedDB.open(DB_NAME,1);req.onupgradeneeded=()=>req.result.createObjectStore('receipts');req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);}); }
   async function saveFile(id,blob) { try { const db=await openDB(); return await new Promise((resolve,reject)=>{const tx=db.transaction('receipts','readwrite');tx.objectStore('receipts').put(blob,id);tx.oncomplete=()=>{db.close();resolve(true)};tx.onerror=()=>{db.close();reject(tx.error)};}); } catch { return false; } }
+  async function receiptUrl(id) {
+    if(receiptUrls.has(id))return receiptUrls.get(id);
+    const blob=await getFile(id);if(!blob)return null;
+    const url=URL.createObjectURL(blob);receiptUrls.set(id,url);return url;
+  }
+  async function deleteFile(id) { try { const db=await openDB(); await new Promise((resolve,reject)=>{const tx=db.transaction('receipts','readwrite');tx.objectStore('receipts').delete(id);tx.oncomplete=()=>{db.close();resolve()};tx.onerror=()=>{db.close();reject(tx.error)};}); } catch {} if(receiptUrls.has(id)){URL.revokeObjectURL(receiptUrls.get(id));receiptUrls.delete(id);} }
   async function getFile(id) { try { const db=await openDB();return await new Promise((resolve,reject)=>{const req=db.transaction('receipts').objectStore('receipts').get(id);req.onsuccess=()=>{db.close();resolve(req.result||null)};req.onerror=()=>{db.close();reject(req.error)};}); } catch { return null; } }
 
   function showToast(message) { const toast=$('#toast');toast.textContent=message;toast.classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>toast.classList.remove('show'),2800); }
@@ -178,35 +212,71 @@
   function updateAccountUI() {
     if(!$('#reminders-enabled'))return;
     $('#reminders-enabled').checked=Boolean(state.settings?.whatsappRemindersEnabled);
-    $('#reminder-days').value=Number(state.settings?.reminderDays)||14;
+    $('#reminder-days').value=reminderThreshold();
     $('#reminders-enabled').disabled=!remoteAuthenticated;
     $('#cloud-login').classList.toggle('hidden',remoteAuthenticated);
     $('#cloud-logout').classList.toggle('hidden',!remoteAuthenticated);
     $('#cloud-username').parentElement.classList.toggle('hidden',remoteAuthenticated);
     $('#cloud-password').parentElement.classList.toggle('hidden',remoteAuthenticated);
+    $('#whatsapp-panel').classList.toggle('hidden',!remoteAuthenticated);
+  }
+  function adoptRemote(data,version) {
+    state=normalizeState(data);state.demo=false;
+    sync={version,dirty:false};saveSync();storeLocal();render();
   }
   async function saveRemoteState() {
     if(!remoteAuthenticated||remoteLoading||state.demo)return false;
-    remoteLoading=true;
+    if(remoteSaving){saveAgain=true;return false;}
+    clearTimeout(cloudSaveTimer);
+    remoteSaving=true;saveAgain=false;
+    const seq=changeSeq;
     try{
-      const response=await fetch('/api/state',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(state)});
+      const response=await fetch('/api/state',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({data:state,baseVersion:sync.version})});
       const result=await response.json().catch(()=>({}));
-      if(!response.ok){if(response.status===401)remoteAuthenticated=false;setCloudStatus(result.error||'No se pudo sincronizar con Neon.');updateAccountUI();return false;}
-      setCloudStatus(`Sincronizado con Neon · ${new Date().toLocaleTimeString('es-AR',{hour:'2-digit',minute:'2-digit'})}.`);
+      if(response.status===409&&result.data){
+        adoptRemote(result.data,result.version);
+        setCloudStatus('Había cambios hechos desde otro dispositivo: se cargó la versión más reciente.');
+        showToast('Se cargaron cambios de otro dispositivo. Revisá tu último cambio.');
+        return false;
+      }
+      if(!response.ok){
+        if(response.status===401){remoteAuthenticated=false;setCloudStatus('La sesión venció. Iniciá sesión de nuevo; los cambios quedan guardados en este dispositivo.');}
+        else setCloudStatus(result.error||'No se pudo sincronizar con Neon. Los cambios quedan en este dispositivo.');
+        updateAccountUI();return false;
+      }
+      sync.version=result.version||sync.version;
+      if(changeSeq===seq)sync.dirty=false;
+      saveSync();
+      setCloudStatus(`Sincronizado con Neon · ${new Date().toLocaleTimeString("es-AR",{hour:"2-digit",minute:"2-digit"})}`);
       return true;
-    }catch(e){setCloudStatus('Sin conexión. Los cambios quedan guardados en este dispositivo y se reintentarán al volver la conexión.');return false;}
-    finally{remoteLoading=false;}
+    }catch(e){setCloudStatus('Sin conexión. Los cambios quedan guardados en este dispositivo y se suben al volver la conexión.');return false;}
+    finally{
+      remoteSaving=false;
+      if((saveAgain||(sync.dirty&&changeSeq!==seq))&&remoteAuthenticated){saveAgain=false;cloudSaveTimer=setTimeout(saveRemoteState,300);}
+    }
   }
   async function loadRemoteState() {
     if(!remoteAuthenticated)return false;
     remoteLoading=true;setCloudStatus('Cargando datos compartidos desde Neon…');
     let response,result;
-    try{response=await fetch('/api/state');result=await response.json();}catch(e){remoteLoading=false;setCloudStatus('No se pudo conectar con Neon.');return false;}
-    if(!response.ok){if(response.status===401)remoteAuthenticated=false;remoteLoading=false;setCloudStatus(result.error||'Error al leer los datos compartidos.');updateAccountUI();return false;}
-    if(result.data){state=normalizeState(result.data);state.demo=false;localStorage.setItem(STORAGE_KEY,JSON.stringify(state));remoteLoading=false;render();setCloudStatus('Conectado a Neon. Los datos están sincronizados.');updateAccountUI();return true;}
-    if(state.demo){const settings={...state.settings};state={students:[],payments:[],settings,demo:false};}
-    else state.demo=false;
-    localStorage.setItem(STORAGE_KEY,JSON.stringify(state));remoteLoading=false;render();const saved=await saveRemoteState();updateAccountUI();return saved;
+    try{response=await fetch('/api/state',{cache:'no-store'});result=await response.json();}
+    catch(e){remoteLoading=false;setCloudStatus('No se pudo conectar con Neon.');return false;}
+    remoteLoading=false;
+    if(!response.ok){if(response.status===401)remoteAuthenticated=false;setCloudStatus(result.error||'Error al leer los datos compartidos.');updateAccountUI();return false;}
+    if(result.data){
+      // Cambios hechos sin conexión sobre la misma versión: se suben en lugar de pisarse.
+      if(sync.dirty&&!state.demo&&sync.version&&sync.version===result.version){
+        render();const saved=await saveRemoteState();updateAccountUI();refreshWhatsappStatus();return saved;
+      }
+      const discarded=sync.dirty&&!state.demo;
+      adoptRemote(result.data,result.version);
+      setCloudStatus(discarded?'Había cambios en otro dispositivo: se cargó la versión de Neon.':'Conectado a Neon. Los datos están sincronizados.');
+      updateAccountUI();refreshWhatsappStatus();return true;
+    }
+    // Base vacía: se sube lo que haya en este dispositivo (sin los datos de ejemplo).
+    if(state.demo){state={students:[],payments:[],settings:{...state.settings},demo:false};}
+    sync={version:null,dirty:true};saveSync();storeLocal();render();
+    const saved=await saveRemoteState();updateAccountUI();refreshWhatsappStatus();return saved;
   }
   async function setupRemoteSync() {
     try{
@@ -216,6 +286,52 @@
       else setCloudStatus('Modo local. Iniciá sesión con la contraseña administradora para sincronizar con Neon.');
       updateAccountUI();
     }catch(e){setCloudStatus('Modo local. La sincronización se activa al publicar en Vercel con Neon.');}
+  }
+
+  // ---- Panel de WhatsApp ----
+  function deliveryText(entry) {
+    if(entry.status==='failed'||entry.delivery_status==='failed')return 'Falló';
+    if(entry.status==='pending')return 'Enviando';
+    return {delivered:'Entregado',read:'Leído'}[entry.delivery_status]||'Enviado';
+  }
+  function renderWhatsappPanel(info) {
+    const box=$('#whatsapp-config'),list=$('#whatsapp-log');
+    if(!info){box.innerHTML='<span class="wa-line">No se pudo consultar el estado de WhatsApp.</span>';list.innerHTML='';return;}
+    const c=info.config||{};
+    const line=(ok,text)=>`<span class="wa-line ${ok?'ok':'warn'}">${ok?'✓':'!'} ${text}</span>`;
+    box.innerHTML=[
+      line(c.configured,c.configured?`Conectado a WhatsApp Cloud API (${escapeHTML(c.graphVersion)}, plantilla <b>${escapeHTML(c.template)}</b> · ${escapeHTML(c.language)})`:`Falta configurar en Vercel: ${escapeHTML((c.missing||[]).join(', '))}`),
+      line(c.cronSecret,c.cronSecret?'Revisión automática diaria a las 10:00':'Falta CRON_SECRET: el envío diario no va a correr'),
+      line(c.webhook,c.webhook?(c.webhookSigned?'Webhook activo: se registra si cada aviso se entregó o se leyó':'Webhook activo, sin WHATSAPP_APP_SECRET (recomendado para validar a Meta)'):'Webhook sin configurar: no vas a ver si el aviso se entregó'),
+      line(state.settings.whatsappRemindersEnabled,state.settings.whatsappRemindersEnabled?'Avisos automáticos activados':'Avisos automáticos desactivados')
+    ].join('');
+    const log=info.log||[];
+    list.innerHTML=log.length?log.slice(0,12).map(e=>`<li class="${deliveryText(e)==='Falló'?'warn':''}"><b>${escapeHTML(e.student_name||e.student_id)}</b><span>${formatDate(e.due_date)}${e.overdue_days!=null?` · ${e.overdue_days} días`:''}</span><em title="${escapeHTML(e.delivery_error||e.error||'')}">${deliveryText(e)}</em>${(e.delivery_error||e.error)&&deliveryText(e)==='Falló'?`<small>${escapeHTML(e.delivery_error||e.error)}</small>`:''}</li>`).join(''):'<li class="empty">Todavía no se envió ningún aviso.</li>';
+  }
+  async function refreshWhatsappStatus() {
+    if(!remoteAuthenticated)return;
+    try{
+      const response=await fetch('/api/whatsapp/status',{cache:'no-store'});
+      if(!response.ok)throw new Error();
+      const info=await response.json();
+      whatsappLog=new Map((info.log||[]).map(e=>[`${e.student_id}|${e.due_date}`,e]));
+      renderWhatsappPanel(info);render();
+    }catch{renderWhatsappPanel(null);}
+  }
+  async function runWhatsappNow() {
+    const button=$('#whatsapp-run');
+    if(sync.dirty){await saveRemoteState();}
+    button.disabled=true;button.textContent='Revisando…';
+    try{
+      const response=await fetch('/api/whatsapp/run',{method:'POST'});
+      const result=await response.json().catch(()=>({}));
+      if(!response.ok){showToast(result.error||'No se pudo revisar los avisos.');return;}
+      if(result.skipped)showToast(result.skipped);
+      else if(result.failed)showToast(`${result.sent} ${result.sent===1?'aviso enviado':'avisos enviados'} · ${result.failed} con error (ver detalle).`);
+      else showToast(result.sent?`${result.sent} ${result.sent===1?'aviso enviado':'avisos enviados'} por WhatsApp.`:'No hay avisos nuevos para enviar.');
+      await refreshWhatsappStatus();
+    }catch{showToast('Sin conexión con el servidor.');}
+    finally{button.disabled=false;button.textContent='Revisar y enviar ahora';}
   }
   function isIOS() { return /iPhone|iPad|iPod/i.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1); }
   function isAndroid() { return /Android/i.test(navigator.userAgent); }
@@ -249,6 +365,8 @@
     $('#student-modal-title').textContent=student?'Editar alumno':'Nuevo alumno';
     $('#student-name').value=student?.name||'';$('#student-phone').value=student?.phone||'';$('#student-plan').value=student?.plan||'';$('#student-fee').value=student?.fee||'';$('#student-last-payment').value=student?.lastPayment||'';
     $('#student-whatsapp-optin').checked=Boolean(student?.whatsappOptIn);
+    $('#student-phone').setCustomValidity('');
+    $('#student-delete').classList.toggle('hidden',!student);
     $('#student-modal').showModal();
   }
   function openPayment(studentId='') {
@@ -264,11 +382,20 @@
     return new Promise(resolve=>{const img=new Image(),url=URL.createObjectURL(file);img.onload=()=>{const scale=Math.min(1,1400/Math.max(img.width,img.height));const canvas=document.createElement('canvas');canvas.width=Math.round(img.width*scale);canvas.height=Math.round(img.height*scale);canvas.getContext('2d').drawImage(img,0,0,canvas.width,canvas.height);canvas.toBlob(blob=>{URL.revokeObjectURL(url);resolve(blob||file)},'image/jpeg',.76)};img.onerror=()=>{URL.revokeObjectURL(url);resolve(file)};img.src=url;});
   }
   function normalize(text) { return text.toLocaleLowerCase('es').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-z0-9\s]/g,' ').replace(/\s+/g,' ').trim(); }
+  const MONTHS={ene:1,feb:2,mar:3,abr:4,may:5,jun:6,jul:7,ago:8,sep:9,set:9,oct:10,nov:11,dic:12};
+  function validReceiptDate(y,mo,d) {
+    if(!(d>0&&d<=31&&mo>0&&mo<=12))return '';
+    const iso=`${y}-${String(mo).padStart(2,'0')}-${String(d).padStart(2,'0')}`;
+    const check=new Date(Date.UTC(y,mo-1,d)).toISOString().slice(0,10);
+    // Se ignoran fechas imposibles, futuras o de hace más de un año (vencimientos, CUIT, etc.).
+    return check===iso&&iso<=localISO()&&dayDiff(iso)<=366?iso:'';
+  }
   function extractReceiptDate(text) {
-    const patterns=[/(\b\d{1,2})[\/.-](\d{1,2})[\/.-](20\d{2})\b/g,/\b(20\d{2})[\/.-](\d{1,2})[\/.-](\d{1,2})\b/g];
-    for(const m of text.matchAll(patterns[0])){const d=+m[1],mo=+m[2],y=+m[3];if(d>0&&d<=31&&mo>0&&mo<=12)return `${y}-${String(mo).padStart(2,'0')}-${String(d).padStart(2,'0')}`;}
-    for(const m of text.matchAll(patterns[1])){const y=+m[1],mo=+m[2],d=+m[3];if(d>0&&d<=31&&mo>0&&mo<=12)return `${y}-${String(mo).padStart(2,'0')}-${String(d).padStart(2,'0')}`;}
-    return '';
+    const found=[];
+    for(const m of text.matchAll(/\b(\d{1,2})[\/.-](\d{1,2})[\/.-](20\d{2}|\d{2})\b/g)){const y=m[3].length===2?2000+Number(m[3]):Number(m[3]);found.push(validReceiptDate(y,+m[2],+m[1]));}
+    for(const m of text.matchAll(/\b(20\d{2})[\/.-](\d{1,2})[\/.-](\d{1,2})\b/g))found.push(validReceiptDate(+m[1],+m[2],+m[3]));
+    for(const m of normalize(text).matchAll(/\b(\d{1,2}) (?:de )?(ene|feb|mar|abr|may|jun|jul|ago|sep|set|oct|nov|dic)[a-z]* (?:de )?(20\d{2})\b/g))found.push(validReceiptDate(+m[3],MONTHS[m[2]],+m[1]));
+    return found.find(Boolean)||'';
   }
   function recognizeStudent(text) {
     const normalized=normalize(text);let best=null,score=0;
@@ -276,8 +403,13 @@
     return best;
   }
   function extractAmount(text) {
-    const matches=[...text.matchAll(/(?:\$\s*)?\b(\d{1,3}(?:[.,]\d{3})+|\d{4,7})(?:[.,]\d{2})?\b/g)].map(m=>Number(m[1].replace(/[.,]/g,''))).filter(n=>n>=5000&&n<=2000000);
-    return matches.length?Math.max(...matches):null;
+    const read=m=>Number(m[2].replace(/[.,]/g,''));
+    const all=[...text.matchAll(/(\$\s*)?\b(\d{1,3}(?:[.,]\d{3})+|\d{4,7})(?:,\d{2}|\.\d{2}(?!\d))?\b/g)].filter(m=>{const n=read(m);return n>=1000&&n<=2000000;});
+    // Se prefieren los importes con signo $; si no hay, el mayor número con formato de importe.
+    const withSign=all.filter(m=>m[1]).map(read);
+    if(withSign.length)return Math.max(...withSign);
+    const formatted=all.filter(m=>/[.,]/.test(m[2])).map(read);
+    return formatted.length?Math.max(...formatted):null;
   }
   async function runOCR(file) {
     const status=$('#ocr-status');
@@ -298,10 +430,11 @@
     runOCR(selectedFile);
   }
 
-  $$('.nav-item').forEach(b=>b.addEventListener('click',()=>{if(b.dataset.view)setView(b.dataset.view);else if(b.id==='reminders-nav'){updateAccountUI();$('#account-modal').showModal();}}));
+  $$('.nav-item').forEach(b=>b.addEventListener('click',()=>{if(b.dataset.view)setView(b.dataset.view);else if(b.id==='reminders-nav'){$('#sidebar').classList.remove('open');openAccount();}}));
   $$('[data-goto]').forEach(b=>b.addEventListener('click',()=>setView(b.dataset.goto)));
   $('#menu-toggle').addEventListener('click',()=>$('#sidebar').classList.toggle('open'));
-  $('#account-open').addEventListener('click',()=>{updateAccountUI();$('#account-modal').showModal();});
+  function openAccount(){updateAccountUI();$('#account-modal').showModal();refreshWhatsappStatus();}
+  $('#account-open').addEventListener('click',openAccount);
   $('#cloud-login').addEventListener('click',async()=>{
     const username=$('#cloud-username').value.trim();
     const password=$('#cloud-password').value;
@@ -311,20 +444,24 @@
       const response=await fetch('/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username,password})});
       const result=await response.json().catch(()=>({}));
       if(!response.ok){setCloudStatus(result.error||'No se pudo iniciar sesión.');return;}
-      remoteAuthenticated=true;const synced=await loadRemoteState();if(!synced){remoteAuthenticated=false;await fetch('/api/auth/logout',{method:'POST'}).catch(()=>{});updateAccountUI();return;}updateAccountUI();$('#cloud-password').value='';showToast('Conectado a Neon.');
+      remoteAuthenticated=true;const synced=await loadRemoteState();if(!synced){remoteAuthenticated=false;await fetch('/api/auth/logout',{method:'POST'}).catch(()=>{});updateAccountUI();return;}updateAccountUI();$('#cloud-password').value='';showToast('Conectado a Neon.');refreshWhatsappStatus();
     }catch(e){setCloudStatus('No se pudo conectar. Revisá la publicación en Vercel.');}
   });
   $('#cloud-logout').addEventListener('click',async()=>{
-    if(cloudSaveTimer){clearTimeout(cloudSaveTimer);await saveRemoteState();}
-    await fetch('/api/auth/logout',{method:'POST'}).catch(()=>{});remoteAuthenticated=false;updateAccountUI();setCloudStatus('Sesión cerrada. Los cambios nuevos quedan en este dispositivo.');
+    if(sync.dirty)await saveRemoteState();
+    if(sync.dirty&&!confirm('Hay cambios que todavía no se subieron a Neon. ¿Cerrar sesión igual? Quedan guardados en este dispositivo.'))return;
+    await fetch('/api/auth/logout',{method:'POST'}).catch(()=>{});remoteAuthenticated=false;whatsappLog=new Map();updateAccountUI();render();setCloudStatus('Sesión cerrada. Los cambios nuevos quedan en este dispositivo.');
   });
   $('#account-form').addEventListener('submit',e=>{
     e.preventDefault();const days=Number($('#reminder-days').value);
-    if(!Number.isInteger(days)||days<1||days>180){showToast('Elegí un plazo entre 1 y 180 días.');return;}
+    if($('#reminder-days').value===''||!Number.isInteger(days)||days<0||days>180){showToast('Elegí un plazo entre 0 y 180 días.');return;}
+    const enabling=$('#reminders-enabled').checked&&!state.settings.whatsappRemindersEnabled;
     state.settings={...state.settings,reminderDays:days,whatsappRemindersEnabled:$('#reminders-enabled').checked};
-    if(!state.demo)persist();else localStorage.setItem(STORAGE_KEY,JSON.stringify(state));
-    render();$('#account-modal').close();showToast(remoteAuthenticated?'Configuración sincronizada.':'Plazo de aviso guardado en este dispositivo.');
+    persist();
+    render();$('#account-modal').close();
+    showToast(remoteAuthenticated?(enabling?'Avisos activados. Se envían todos los días a las 10:00.':'Configuración sincronizada.'):'Plazo de aviso guardado en este dispositivo.');
   });
+  $('#whatsapp-run').addEventListener('click',runWhatsappNow);
   $('#install-app').addEventListener('click',()=>{if(deferredInstallPrompt){installApp();return;}openInstallGuide();});
   $('#start-install').addEventListener('click',installApp);
   window.addEventListener('beforeinstallprompt',event=>{event.preventDefault();deferredInstallPrompt=event;});
@@ -336,38 +473,79 @@
   $('#due-search').addEventListener('input',renderDues);$('#due-filter').addEventListener('change',renderDues);$('#payment-search').addEventListener('input',renderReceipts);
   document.addEventListener('click',e=>{
     const pay=e.target.closest('[data-pay]');if(pay){openPayment(pay.dataset.pay);return;}
+    const del=e.target.closest('[data-delete-payment]');if(del){deletePayment(del.dataset.deletePayment);return;}
     const edit=e.target.closest('[data-edit]');if(edit){const student=state.students.find(s=>s.id===edit.dataset.edit);if(student)openStudent(student);return;}
     const image=e.target.closest('[data-image]');if(image){const id=image.dataset.image;getFile(id).then(blob=>{if(!blob){showToast('No encontramos este archivo en el dispositivo.');return;}const url=URL.createObjectURL(blob);$('#large-image').src=url;const payment=state.payments.find(p=>p.receiptId===id),student=payment&&paymentStudent(payment);$('#image-caption').textContent=student?`${student.name} · ${formatDate(payment.date)} · ${money(payment.amount)}`:'Comprobante';$('#image-modal').showModal();$('#image-modal').addEventListener('close',()=>URL.revokeObjectURL(url),{once:true});});}
   });
+  function newId(prefix){return `${prefix}${(crypto.randomUUID?crypto.randomUUID():`${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`)}`;}
+  function leaveDemo(){
+    // Al cargar el primer dato real se descartan los alumnos de ejemplo.
+    if(state.demo){state={students:[],payments:[],settings:{...state.settings},demo:false};}
+  }
+  $('#student-phone').addEventListener('input',()=>$('#student-phone').setCustomValidity(''));
   $('#student-form').addEventListener('submit',e=>{
     e.preventDefault();const id=$('#student-id').value;
-    const existing=state.students.find(s=>s.id===id);
-    const digits=whatsappNumber($('#student-phone').value.trim());
+    const name=$('#student-name').value.trim();
+    if(!name){$('#student-name').focus();return;}
+    const rawPhone=$('#student-phone').value.trim();
+    const digits=normalizePhone(rawPhone);
     const accepted=$('#student-whatsapp-optin').checked;
-    const student={id:id||`s${crypto.randomUUID()}`,name:$('#student-name').value.trim(),phone:digits?`+${digits}`:'',plan:$('#student-plan').value.trim(),fee:Number($('#student-fee').value)||0,lastPayment:$('#student-last-payment').value||'',whatsappOptIn:accepted,whatsappOptInAt:accepted?(existing?.whatsappOptInAt||localISO()):'',lastReminderForDueDate:existing?.lastReminderForDueDate||''};
-    if(id){const i=state.students.findIndex(s=>s.id===id);if(i>=0)state.students[i]=student;}else state.students.push(student);
-    state.demo=false;
-    persist();render();$('#student-modal').close();showToast(id?'Datos del alumno actualizados.':'Alumno agregado.');
+    if(rawPhone&&!digits){$('#student-phone').setCustomValidity('Escribí el número con característica, ej. 379 4123456 o 11 4582 9031.');$('#student-phone').reportValidity();return;}
+    if(accepted&&!digits){$('#student-phone').setCustomValidity('Para enviar avisos por WhatsApp hace falta el número.');$('#student-phone').reportValidity();return;}
+    const wasDemo=state.demo&&!id;
+    if(wasDemo)leaveDemo();
+    const existing=state.students.find(s=>s.id===id);
+    const student={...(existing||{}),id:existing?.id||newId('s'),name,phone:digits?`+${digits}`:'',plan:$('#student-plan').value.trim(),fee:Number($('#student-fee').value)||0,lastPayment:$('#student-last-payment').value||'',whatsappOptIn:accepted,whatsappOptInAt:accepted?(existing?.whatsappOptInAt||localISO()):''};
+    if(existing){const i=state.students.indexOf(existing);state.students[i]=student;}else state.students.push(student);
+    persist();render();$('#student-modal').close();showToast(existing?'Datos del alumno actualizados.':wasDemo?'Alumno agregado. Se quitaron los datos de ejemplo.':'Alumno agregado.');
   });
+  $('#student-delete').addEventListener('click',async()=>{
+    const id=$('#student-id').value;const student=state.students.find(s=>s.id===id);if(!student)return;
+    const count=state.payments.filter(p=>p.studentId===id).length;
+    if(!confirm(`¿Eliminar a ${student.name}${count?` y sus ${count} ${count===1?'pago':'pagos'}`:''}? No se puede deshacer.`))return;
+    const receipts=state.payments.filter(p=>p.studentId===id&&p.receiptId).map(p=>p.receiptId);
+    state.students=state.students.filter(s=>s.id!==id);state.payments=state.payments.filter(p=>p.studentId!==id);
+    receipts.forEach(deleteFile);
+    persist();render();$('#student-modal').close();showToast('Alumno eliminado.');
+  });
+  function deletePayment(id) {
+    const payment=state.payments.find(p=>p.id===id);if(!payment)return;
+    const student=paymentStudent(payment);
+    if(!confirm(`¿Eliminar el pago de ${money(payment.amount)} del ${formatDate(payment.date)}${student?` (${student.name})`:''}?`))return;
+    state.payments=state.payments.filter(p=>p.id!==id);
+    if(payment.receiptId)deleteFile(payment.receiptId);
+    // Si era el último pago, la cuota vuelve a calcularse con el pago anterior.
+    if(student&&student.lastPayment===payment.date&&!state.payments.some(p=>p.studentId===student.id&&p.date===payment.date)){
+      const previous=state.payments.filter(p=>p.studentId===student.id).map(p=>p.date).sort().pop();
+      student.lastPayment=previous||'';
+    }
+    persist();render();showToast('Pago eliminado.');
+  }
   $('#payment-form').addEventListener('submit',async e=>{
     e.preventDefault();const studentId=$('#payment-student').value;const student=state.students.find(s=>s.id===studentId);if(!student)return;
-    const id=`p${crypto.randomUUID()}`,receiptId=selectedFile?`r${crypto.randomUUID()}`:null;
+    const date=$('#payment-date').value,amount=Number($('#payment-amount').value);
+    if(!date||date>localISO()){showToast('Revisá la fecha: no puede ser posterior a hoy.');return;}
+    if(!(amount>0)){showToast('Ingresá un monto mayor a cero.');return;}
+    const id=newId('p'),receiptId=selectedFile?newId('r'):null;
     if(selectedFile){const saved=await saveFile(receiptId,selectedFile);if(!saved){showToast('No se pudo guardar la foto; probá con una imagen más chica.');return;}}
-    const payment={id,studentId,date:$('#payment-date').value,amount:Number($('#payment-amount').value),note:$('#payment-note').value.trim(),receiptId};
+    const payment={id,studentId,date,amount,note:$('#payment-note').value.trim(),receiptId};
     state.payments.push(payment);
     if(!student.lastPayment||payment.date>=student.lastPayment)student.lastPayment=payment.date;
-    state.demo=false;
     persist();resetPaymentForm();$('#payment-modal').close();render();showToast('Pago registrado y cuota actualizada.');
   });
   $('#choose-file').addEventListener('click',()=>$('#receipt-file').click());$('#receipt-file').addEventListener('change',e=>selectReceipt(e.target.files[0]));
   const upload=$('#upload-box');upload.addEventListener('dragover',e=>{e.preventDefault();upload.style.borderColor='var(--cyan)'});upload.addEventListener('dragleave',()=>upload.style.borderColor='');upload.addEventListener('drop',e=>{e.preventDefault();upload.style.borderColor='';selectReceipt(e.dataTransfer.files[0]);});
   $('#remove-file').addEventListener('click',()=>{selectedFile=null;if(selectedPreviewUrl)URL.revokeObjectURL(selectedPreviewUrl);selectedPreviewUrl=null;$('#receipt-file').value='';$('#upload-preview').classList.add('hidden');$('#upload-empty').classList.remove('hidden')});
-  $('#student-name').addEventListener('input',()=>{});
-  $('#reset-demo').addEventListener('click',()=>{if(remoteAuthenticated){showToast('Desconectá la cuenta para restaurar los datos de ejemplo.');return;}state=seedState();persist();render();setView('inicio');showToast('Se restauraron los datos de ejemplo.');});
+  $('#reset-demo').addEventListener('click',()=>{
+    if(remoteAuthenticated){showToast('Cerrá sesión para ver los datos de ejemplo.');return;}
+    if(!state.demo&&(state.students.length||state.payments.length)&&!confirm('Se van a reemplazar los alumnos y pagos guardados en este dispositivo por datos de ejemplo. ¿Continuar?'))return;
+    state=seedState();sync={version:null,dirty:false};saveSync();storeLocal();render();setView('inicio');showToast('Se restauraron los datos de ejemplo.');
+  });
   window.addEventListener('hashchange',()=>{const name=location.hash.slice(1);if(['inicio','alumnos','cuotas','comprobantes'].includes(name))setView(name)});
   const initial=location.hash.slice(1);setView(['inicio','alumnos','cuotas','comprobantes'].includes(initial)?initial:'inicio');render();
   updateAccountUI();setupRemoteSync();
-  window.addEventListener('online',()=>{if(remoteAuthenticated&&!state.demo)saveRemoteState();});
+  window.addEventListener('online',()=>{if(remoteAuthenticated&&!state.demo&&sync.dirty)saveRemoteState();});
+  document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden'&&remoteAuthenticated&&sync.dirty)saveRemoteState();});
   if(isStandalone())$('#install-app').classList.add('hidden');
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('./sw.js').catch(()=>{});
 })();

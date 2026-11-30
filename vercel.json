@@ -1,9 +1,19 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
+  "functions": {
+    "api/cron/whatsapp-reminders.js": { "maxDuration": 60 },
+    "api/whatsapp/run.js": { "maxDuration": 60 }
+  },
   "crons": [
     {
       "path": "/api/cron/whatsapp-reminders",
       "schedule": "0 13 * * *"
+    }
+  ],
+  "headers": [
+    {
+      "source": "/sw.js",
+      "headers": [{ "key": "Cache-Control", "value": "no-cache" }]
     }
   ]
 }
