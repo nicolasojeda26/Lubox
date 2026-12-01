@@ -39,3 +39,26 @@ body.auth-checking .login-checking{display:block}
 .offline-banner{display:none}
 body.offline-local .offline-banner{display:block;position:fixed;left:50%;bottom:14px;transform:translateX(-50%);z-index:150;background:#2a2410;border:1px solid #5d4c12;color:#f4ca33;font-size:12px;font-weight:600;padding:8px 14px;border-radius:20px}
 @media(max-width:480px){.login-screen{padding:16px;place-items:start center}.login-card{margin-top:4vh;padding:24px 20px 20px}.login-card h1{font-size:30px}}
+
+/* Avisos del día */
+.heading-actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.notices-open{margin-top:0}
+.notices-badge{background:#071317;color:var(--cyan);border-radius:10px;padding:1px 7px;font-size:11px}
+.notice-modal{width:min(560px,calc(100vw - 24px))}
+.notice-from{margin:4px 0 8px;color:#c9c9ce;font-size:13px;line-height:1.5}
+.notice-from b{color:var(--text)}
+.notice-steps{margin:0 0 12px;padding-left:20px;color:#9b9ba2;font-size:12px;line-height:1.6}
+.notice-list{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+.notice-row{display:flex;align-items:center;gap:12px;background:#141416;border:1px solid #2c2c31;border-radius:9px;padding:11px 12px}
+.notice-row.sent{opacity:.75}
+.notice-who{flex:1;min-width:0;display:grid;gap:3px}
+.notice-who b{font-size:14px;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.notice-who span{font-size:12px;color:#9b9ba2}
+.notice-send{margin-top:0;height:38px;font-size:12px;white-space:nowrap;text-decoration:none}
+.notice-done{color:#9fe04b;font-size:12px;font-weight:700;white-space:nowrap}
+.notice-undo{font-size:12px}
+.notice-empty{color:#9fe04b;font-size:14px;font-weight:600;padding:14px 4px}
+.notice-subtitle{display:block;margin:16px 0 8px;font-size:12px;color:#c9c9ce}
+@media(max-width:520px){.notice-row{flex-wrap:wrap}.notice-send{width:100%}}
+.notices-badge{display:inline-block;line-height:18px;font-weight:800;min-width:20px;text-align:center}
+@media(max-width:520px){.notice-row.sent .notice-who{flex-basis:100%}.notice-row.sent .notice-who b{white-space:normal}.notice-row.sent{gap:6px 12px}}

@@ -106,9 +106,41 @@
   }
   function whatsappLink(student) {
     const number=normalizePhone(student.phone);if(!number)return '';
+    return `https://wa.me/${number}?text=${encodeURIComponent(reminderMessage(student))}`;
+  }
+  // Mismo texto que la plantilla aprobada en Meta (lubox_cuota_atrasada).
+  function reminderMessage(student) {
     const overdue=Math.max(0,dayDiff(dueISO(student)));
-    const message=`Hola ${student.name}, te escribimos de Lubox Cross: tu cuota figura vencida hace ${overdue} días. Cuando puedas, envianos el comprobante o escribinos si ya abonaste. ¡Gracias!`;
-    return `https://wa.me/${number}?text=${encodeURIComponent(message)}`;
+    const firstName=String(student.name||'').trim().split(/\s+/)[0]||'';
+    return `Hola ${firstName}, tu cuota está vencida hace ${overdue} ${overdue===1?'día':'días'}. Te escribimos de Lubox Cross para que, cuando puedas, regularices tu situación en el gimnasio o nos envíes el comprobante por este medio. Si ya abonaste, desestimá este mensaje. ¡Gracias!`;
+  }
+  // ---- Avisos del día (se envían a mano desde el WhatsApp del gimnasio) ----
+  function manualSentFor(student) { return student.manualReminder&&student.manualReminder.dueDate===dueISO(student)?student.manualReminder:null; }
+  function noticeCandidates() {
+    return state.students.filter(s=>studentStatus(s).key==='late'&&normalizePhone(s.phone)&&!s.whatsappOptOutAt)
+      .sort((a,b)=>dayDiff(dueISO(b))-dayDiff(dueISO(a)));
+  }
+  function pendingNotices() { return noticeCandidates().filter(s=>!manualSentFor(s)); }
+  function renderNotices() {
+    const all=noticeCandidates(),pending=all.filter(s=>!manualSentFor(s)),done=all.filter(s=>manualSentFor(s));
+    const gym=state.settings.gymWhatsapp?formatPhone(normalizePhone(state.settings.gymWhatsapp)):'';
+    $('#notice-from').innerHTML=gym?`Se envían desde el WhatsApp abierto en este dispositivo. Usá el del gimnasio: <b>${escapeHTML(gym)}</b>.`:'Se envían desde el WhatsApp abierto en este dispositivo. Cargá el número del gimnasio en la configuración de avisos.';
+    const row=(s,sent)=>{
+      const days=dayDiff(dueISO(s));
+      const when=sent?new Date(sent.sentAt).toLocaleString('es-AR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}):'';
+      return `<li class="notice-row${sent?' sent':''}"><div class="notice-who"><b>${escapeHTML(s.name)}</b><span>${days} ${days===1?'día':'días'} de atraso · ${escapeHTML(formatPhone(normalizePhone(s.phone)))}</span></div>${sent?`<span class="notice-done">✓ Avisado ${escapeHTML(when)}</span><button class="link-button notice-undo" type="button" data-notice-undo="${escapeHTML(s.id)}">Deshacer</button>`:`<a class="button button-primary notice-send" href="${escapeHTML(whatsappLink(s))}" target="_blank" rel="noopener" data-notice-send="${escapeHTML(s.id)}">Enviar por WhatsApp <span>↗</span></a>`}</li>`;
+    };
+    $('#notice-pending').innerHTML=pending.length?pending.map(s=>row(s,null)).join(''):'<li class="notice-empty">✓ No hay avisos pendientes por hoy.</li>';
+    $('#notice-done-title').classList.toggle('hidden',done.length===0);
+    $('#notice-done').innerHTML=done.map(s=>row(s,manualSentFor(s))).join('');
+    $('#notice-count').textContent=pending.length;
+  }
+  function openNotices() { renderNotices(); $('#sidebar').classList.remove('open'); $('#notice-modal').showModal(); }
+  function markNotice(id,sent) {
+    const student=state.students.find(s=>s.id===id);if(!student)return;
+    if(sent)student.manualReminder={dueDate:dueISO(student),sentAt:new Date().toISOString()};
+    else delete student.manualReminder;
+    persist();render();renderNotices();
   }
   // Botón para escribirle a mano desde el WhatsApp del celular (no depende del aviso automático).
   function whatsappAction(student) {
@@ -119,6 +151,9 @@
   }
   const DELIVERY_LABELS={accepted:'Aviso enviado',sent:'Aviso enviado',delivered:'Aviso entregado',read:'Aviso leído',failed:'Aviso fallido'};
   function reminderBadge(student) {
+    const manual=manualSentFor(student);
+    if(manual)return `<small class="reminder-note ok">Avisado por WhatsApp · ${new Date(manual.sentAt).toLocaleDateString('es-AR',{day:'2-digit',month:'2-digit'})}</small>`;
+    if(!state.settings.whatsappRemindersEnabled)return normalizePhone(student.phone)?'<small class="reminder-note warn">Aviso pendiente</small>':'<small class="reminder-note warn">Sin teléfono para avisar</small>';
     if(!student.whatsappOptIn)return '<small class="reminder-note">Sin aviso automático (no aceptó)</small>';
     if(!normalizePhone(student.phone))return '<small class="reminder-note warn">Teléfono inválido para WhatsApp</small>';
     const entry=whatsappLog.get(`${student.id}|${dueISO(student)}`);
@@ -137,8 +172,9 @@
     $('#stat-total').textContent=state.students.length; $('#stat-current').textContent=counts.current;
     $('#stat-soon').textContent=counts.soon; $('#stat-late').textContent=counts.late;
     $('#late-count').textContent=counts.late; $('#nav-students').textContent=state.students.length;
-    const whatsappReady=state.students.filter(s=>studentStatus(s).key==='late'&&s.whatsappOptIn&&normalizePhone(s.phone)).length;
-    $('#whatsapp-count').textContent=whatsappReady;$('#whatsapp-count').classList.toggle('hidden',whatsappReady===0);
+    const pendingCount=pendingNotices().length;
+    $('#whatsapp-count').textContent=pendingCount;$('#whatsapp-count').classList.toggle('hidden',pendingCount===0);
+    $('#notices-open-count').textContent=pendingCount;$('#notices-open').classList.toggle('hidden',pendingCount===0);
     const threshold=reminderThreshold();
     const lateText=threshold===0?'Cuota vencida':`Más de ${threshold} ${threshold===1?'día':'días'} de vencida`;
     $('#late-caption').textContent=threshold===0?'Desde el día siguiente al vencimiento':`Más de ${threshold} ${threshold===1?'día':'días'} desde su vencimiento`;
@@ -213,6 +249,7 @@
     if(!$('#reminders-enabled'))return;
     $('#reminders-enabled').checked=Boolean(state.settings?.whatsappRemindersEnabled);
     $('#reminder-days').value=reminderThreshold();
+    $('#gym-whatsapp').value=state.settings.gymWhatsapp?formatPhone(normalizePhone(state.settings.gymWhatsapp)):'';
     $('#reminders-enabled').disabled=!remoteAuthenticated;
     $('#cloud-login').classList.add('hidden');
     $('#cloud-logout').classList.toggle('hidden',!remoteAuthenticated);
@@ -470,7 +507,14 @@
     runOCR(selectedFile);
   }
 
-  $$('.nav-item').forEach(b=>b.addEventListener('click',()=>{if(b.dataset.view)setView(b.dataset.view);else if(b.id==='reminders-nav'){$('#sidebar').classList.remove('open');openAccount();}}));
+  $$('.nav-item').forEach(b=>b.addEventListener('click',()=>{if(b.dataset.view)setView(b.dataset.view);else if(b.id==='reminders-nav')openNotices();}));
+  $('#notices-open').addEventListener('click',openNotices);
+  $('#notice-settings').addEventListener('click',()=>{$('#notice-modal').close();openAccount();});
+  $('#notice-modal').addEventListener('click',e=>{
+    const send=e.target.closest('[data-notice-send]');
+    if(send){setTimeout(()=>markNotice(send.dataset.noticeSend,true),300);return;}
+    const undo=e.target.closest('[data-notice-undo]');if(undo)markNotice(undo.dataset.noticeUndo,false);
+  });
   $$('[data-goto]').forEach(b=>b.addEventListener('click',()=>setView(b.dataset.goto)));
   $('#menu-toggle').addEventListener('click',()=>$('#sidebar').classList.toggle('open'));
   function openAccount(){updateAccountUI();$('#account-modal').showModal();refreshWhatsappStatus();}
@@ -511,7 +555,9 @@
     e.preventDefault();const days=Number($('#reminder-days').value);
     if($('#reminder-days').value===''||!Number.isInteger(days)||days<0||days>180){showToast('Elegí un plazo entre 0 y 180 días.');return;}
     const enabling=$('#reminders-enabled').checked&&!state.settings.whatsappRemindersEnabled;
-    state.settings={...state.settings,reminderDays:days,whatsappRemindersEnabled:$('#reminders-enabled').checked};
+    const gymRaw=$('#gym-whatsapp').value.trim(),gymDigits=normalizePhone(gymRaw);
+    if(gymRaw&&!gymDigits){showToast('Revisá el WhatsApp del gimnasio: escribilo con característica.');return;}
+    state.settings={...state.settings,reminderDays:days,whatsappRemindersEnabled:$('#reminders-enabled').checked,gymWhatsapp:gymDigits?`+${gymDigits}`:''};
     persist();
     render();$('#account-modal').close();
     showToast(remoteAuthenticated?(enabling?'Avisos activados. Se envían todos los días a las 10:00.':'Configuración sincronizada.'):'Plazo de aviso guardado en este dispositivo.');
