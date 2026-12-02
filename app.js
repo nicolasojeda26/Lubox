@@ -1,6 +1,7 @@
 (() => {
   const STORAGE_KEY = 'lubox-cross-v1';
   const SYNC_KEY = 'lubox-cross-sync';
+  const BASE_KEY = 'lubox-cross-base';
   const DB_NAME = 'lubox-cross-files';
   const BILLING_DAYS = 30;
   const {normalizePhone, formatPhone} = window.LuboxPhone;
@@ -120,22 +121,33 @@
     return state.students.filter(s=>studentStatus(s).key==='late'&&normalizePhone(s.phone)&&!s.whatsappOptOutAt)
       .sort((a,b)=>dayDiff(dueISO(b))-dayDiff(dueISO(a)));
   }
-  function pendingNotices() { return noticeCandidates().filter(s=>!manualSentFor(s)); }
+  function skippedFor(student) { return student.skipReminder&&student.skipReminder.dueDate===dueISO(student)?student.skipReminder:null; }
+  function pendingNotices() { return noticeCandidates().filter(s=>!manualSentFor(s)&&!skippedFor(s)); }
   function renderNotices() {
-    const all=noticeCandidates(),pending=all.filter(s=>!manualSentFor(s)),done=all.filter(s=>manualSentFor(s));
+    const all=noticeCandidates(),pending=all.filter(s=>!manualSentFor(s)&&!skippedFor(s)),done=all.filter(s=>manualSentFor(s)),skipped=all.filter(s=>!manualSentFor(s)&&skippedFor(s));
     const gym=state.settings.gymWhatsapp?formatPhone(normalizePhone(state.settings.gymWhatsapp)):'';
     $('#notice-from').innerHTML=gym?`Se envían desde el WhatsApp abierto en este dispositivo. Usá el del gimnasio: <b>${escapeHTML(gym)}</b>.`:'Se envían desde el WhatsApp abierto en este dispositivo. Cargá el número del gimnasio en la configuración de avisos.';
     const row=(s,sent)=>{
       const days=dayDiff(dueISO(s));
       const when=sent?new Date(sent.sentAt).toLocaleString('es-AR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}):'';
-      return `<li class="notice-row${sent?' sent':''}"><div class="notice-who"><b>${escapeHTML(s.name)}</b><span>${days} ${days===1?'día':'días'} de atraso · ${escapeHTML(formatPhone(normalizePhone(s.phone)))}</span></div>${sent?`<span class="notice-done">✓ Avisado ${escapeHTML(when)}</span><button class="link-button notice-undo" type="button" data-notice-undo="${escapeHTML(s.id)}">Deshacer</button>`:`<a class="button button-primary notice-send" href="${escapeHTML(whatsappLink(s))}" target="_blank" rel="noopener" data-notice-send="${escapeHTML(s.id)}">Enviar por WhatsApp <span>↗</span></a>`}</li>`;
+      const who=`<div class="notice-who"><b>${escapeHTML(s.name)}</b><span>${days} ${days===1?'día':'días'} de atraso · ${escapeHTML(formatPhone(normalizePhone(s.phone)))}</span></div>`;
+      if(sent==='skip')return `<li class="notice-row sent">${who}<span class="notice-skipped">No se avisa</span><button class="link-button notice-undo" type="button" data-notice-unskip="${escapeHTML(s.id)}">Volver a la lista</button></li>`;
+      if(sent)return `<li class="notice-row sent">${who}<span class="notice-done">✓ Avisado ${escapeHTML(when)}</span><button class="link-button notice-undo" type="button" data-notice-undo="${escapeHTML(s.id)}">Deshacer</button></li>`;
+      return `<li class="notice-row">${who}<div class="notice-actions"><a class="button button-primary notice-send" href="${escapeHTML(whatsappLink(s))}" target="_blank" rel="noopener" data-notice-send="${escapeHTML(s.id)}">Enviar por WhatsApp <span>↗</span></a><button class="button button-quiet notice-skip" type="button" data-notice-skip="${escapeHTML(s.id)}">No avisar</button></div></li>`;
     };
     $('#notice-pending').innerHTML=pending.length?pending.map(s=>row(s,null)).join(''):'<li class="notice-empty">✓ No hay avisos pendientes por hoy.</li>';
     $('#notice-done-title').classList.toggle('hidden',done.length===0);
     $('#notice-done').innerHTML=done.map(s=>row(s,manualSentFor(s))).join('');
+    $('#notice-skip-title').classList.toggle('hidden',skipped.length===0);
+    $('#notice-skip').innerHTML=skipped.map(s=>row(s,'skip')).join('');
     $('#notice-count').textContent=pending.length;
   }
   function openNotices() { renderNotices(); $('#sidebar').classList.remove('open'); $('#notice-modal').showModal(); }
+  function skipNotice(id,skip) {
+    const student=state.students.find(s=>s.id===id);if(!student)return;
+    if(skip)student.skipReminder={dueDate:dueISO(student),at:new Date().toISOString()};else delete student.skipReminder;
+    persist();render();renderNotices();
+  }
   function markNotice(id,sent) {
     const student=state.students.find(s=>s.id===id);if(!student)return;
     if(sent)student.manualReminder={dueDate:dueISO(student),sentAt:new Date().toISOString()};
@@ -153,6 +165,7 @@
   function reminderBadge(student) {
     const manual=manualSentFor(student);
     if(manual)return `<small class="reminder-note ok">Avisado por WhatsApp · ${new Date(manual.sentAt).toLocaleDateString('es-AR',{day:'2-digit',month:'2-digit'})}</small>`;
+    if(skippedFor(student))return '<small class="reminder-note">No se avisa por este vencimiento</small>';
     if(!state.settings.whatsappRemindersEnabled)return normalizePhone(student.phone)?'<small class="reminder-note warn">Aviso pendiente</small>':'<small class="reminder-note warn">Sin teléfono para avisar</small>';
     if(!student.whatsappOptIn)return '<small class="reminder-note">Sin aviso automático (no aceptó)</small>';
     if(!normalizePhone(student.phone))return '<small class="reminder-note warn">Teléfono inválido para WhatsApp</small>';
@@ -173,7 +186,7 @@
     $('#stat-soon').textContent=counts.soon; $('#stat-late').textContent=counts.late;
     $('#late-count').textContent=counts.late; $('#nav-students').textContent=state.students.length;
     const pendingCount=pendingNotices().length;
-    $('#whatsapp-count').textContent=pendingCount;$('#whatsapp-count').classList.toggle('hidden',pendingCount===0);
+    $$('.whatsapp-count').forEach(el=>{el.textContent=pendingCount;el.classList.toggle('hidden',pendingCount===0);});
     $('#notices-open-count').textContent=pendingCount;$('#notices-open').classList.toggle('hidden',pendingCount===0);
     const threshold=reminderThreshold();
     const lateText=threshold===0?'Cuota vencida':`Más de ${threshold} ${threshold===1?'día':'días'} de vencida`;
@@ -185,7 +198,7 @@
   }
   function renderLate() {
     const late=state.students.filter(s=>studentStatus(s).key==='late').sort((a,b)=>dayDiff(dueISO(b))-dayDiff(dueISO(a)));
-    $('#late-table').innerHTML=late.slice(0,5).map((s,i)=>`<tr><td>${person(s,i)}</td><td>${escapeHTML(s.plan||'—')}</td><td>${formatDate(dueISO(s))}</td><td class="late-days">${studentStatus(s).detail}<br>${reminderBadge(s)}</td><td>${whatsappAction(s)}<button class="row-action" title="Registrar pago" data-pay="${s.id}">＋</button></td></tr>`).join('');
+    $('#late-table').innerHTML=late.slice(0,5).map((s,i)=>`<tr class="status-row-late"><td class="c-person">${person(s,i)}</td><td class="c-plan">${escapeHTML(s.plan||'—')}</td><td class="c-due" data-label="Venció">${formatDate(dueISO(s))}</td><td class="late-days c-late">${studentStatus(s).detail}<br>${reminderBadge(s)}</td><td class="c-actions">${whatsappAction(s)}<button class="row-action" title="Registrar pago" aria-label="Registrar pago" data-pay="${s.id}">＋</button></td></tr>`).join('');
     $('#late-empty').classList.toggle('hidden',late.length>0); $('.attention-panel .table-wrap').classList.toggle('hidden',late.length===0);
   }
   function paymentRow(p, compact=false) {
@@ -197,7 +210,7 @@
     $('#payments-empty').classList.toggle('hidden',list.length>0); $('#recent-list').classList.toggle('hidden',list.length===0);
   }
   function rosterRows(items, type) {
-    return items.map((s,i)=>`<tr><td>${person(s,i)}</td><td>${escapeHTML(s.plan||'—')}<br><small class="muted">${s.fee?money(s.fee):'Sin valor definido'}</small></td><td>${formatDate(s.lastPayment)}</td><td>${formatDate(dueISO(s))}</td><td>${statusPill(s)}</td><td>${whatsappAction(s)}<button class="row-action" title="Editar alumno" data-edit="${s.id}">✎</button><button class="row-action" title="Registrar pago" data-pay="${s.id}">＋</button></td></tr>`).join('');
+    return items.map((s,i)=>`<tr class="status-row-${studentStatus(s).key}"><td class="c-person">${person(s,i)}</td><td class="c-plan">${escapeHTML(s.plan||'—')}<br><small class="muted">${s.fee?money(s.fee):'Sin valor definido'}</small></td><td class="c-last" data-label="Último pago">${formatDate(s.lastPayment)}</td><td class="c-due" data-label="Vence">${formatDate(dueISO(s))}</td><td class="c-status">${statusPill(s)}<small class="status-detail">${escapeHTML(studentStatus(s).detail)}</small></td><td class="c-actions">${whatsappAction(s)}<button class="row-action" title="Editar alumno" aria-label="Editar alumno" data-edit="${s.id}">✎</button><button class="row-action" title="Registrar pago" aria-label="Registrar pago" data-pay="${s.id}">＋</button></td></tr>`).join('');
   }
   function filterStudents(query, filter) {
     const q=query.trim().toLocaleLowerCase('es');
@@ -205,17 +218,45 @@
     return state.students.filter(s=>{
       const text=normalize(`${s.name} ${s.plan||''}`);
       const matches=!q||text.includes(normalize(q))||(qDigits.length>=3&&String(s.phone||'').replace(/\D/g,'').includes(qDigits));
-      return matches&&(filter==='all'||studentStatus(s).key===filter);
-    });
+      const key=studentStatus(s).key;
+      return matches&&(filter==='all'||key===filter||(filter==='owing'&&(key==='grace'||key==='late')));
+    }).sort(urgencySort(filter));
+  }
+  // Orden útil según el filtro: lo más urgente primero.
+  function urgencySort(filter) {
+    const byName=(a,b)=>a.name.localeCompare(b.name,'es');
+    if(filter==='current'||filter==='soon')return (a,b)=>dueISO(a).localeCompare(dueISO(b))||byName(a,b);
+    if(filter==='grace'||filter==='late'||filter==='owing')return (a,b)=>dueISO(a).localeCompare(dueISO(b))||byName(a,b);
+    const rank={late:0,grace:1,soon:2,unpaid:3,current:4};
+    return (a,b)=>rank[studentStatus(a).key]-rank[studentStatus(b).key]||dueISO(a).localeCompare(dueISO(b))||byName(a,b);
+  }
+  const FILTERS=[['all','Todos'],['owing','Deben'],['late','Atrasadas'],['grace','Vencidas'],['soon','Vencen pronto'],['current','Al día'],['unpaid','Sin pagos']];
+  function statusCounts() {
+    const c={all:state.students.length,current:0,soon:0,grace:0,late:0,unpaid:0,owing:0};
+    state.students.forEach(s=>{const k=studentStatus(s).key;c[k]++;if(k==='grace'||k==='late')c.owing++;});
+    return c;
+  }
+  function renderChips(prefix) {
+    const box=$(`[data-chips-for="${prefix}"]`);if(!box)return;
+    const current=$(`#${prefix}-filter`).value,c=statusCounts();
+    box.innerHTML=FILTERS.filter(([k])=>k==='all'||c[k]>0||k===current).map(([k,label])=>`<button type="button" role="tab" class="chip chip-${k}${k===current?' active':''}" aria-selected="${k===current}" data-filter="${k}">${label} <b>${c[k]}</b></button>`).join('');
+    const active=$('.chip.active',box);if(active)box.scrollLeft=Math.max(0,active.offsetLeft-box.offsetLeft-12);
+  }
+  function applyFilter(prefix,value) {
+    $(`#${prefix}-filter`).value=value;
+    if(prefix==='student')renderStudents();else renderDues();
   }
   function renderStudents() {
+    renderChips('student');
     const search=$('#student-search').value,filter=$('#student-filter').value,rows=filterStudents(search,filter);
     $('#student-table').innerHTML=rosterRows(rows,'students'); $('#students-empty').classList.toggle('hidden',rows.length>0); $('.roster-panel .table-wrap', $('#view-alumnos')).classList.toggle('hidden',rows.length===0);
   }
   function renderDues() {
     const counts={current:0,soon:0,grace:0,late:0,unpaid:0}; state.students.forEach(s=>counts[studentStatus(s).key]++);
     const threshold=reminderThreshold();
-    $('#due-summary').innerHTML=`<div class="sum-current"><b>${counts.current}</b><span>Al día</span></div><div class="sum-soon"><b>${counts.soon}</b><span>Vencen en 7 días</span></div><div class="sum-grace"><b>${counts.grace}</b><span>Vencidas · período de gracia</span></div><div class="sum-late"><b>${counts.late}</b><span>${threshold===0?'Vencidas':`Más de ${threshold} días`}</span></div>`;
+    const f=$('#due-filter').value;
+    $('#due-summary').innerHTML=`<button type="button" data-filter="current" class="sum-current${f==='current'?' active':''}"><b>${counts.current}</b><span>Al día</span></button><button type="button" data-filter="soon" class="sum-soon${f==='soon'?' active':''}"><b>${counts.soon}</b><span>Vencen en 7 días</span></button><button type="button" data-filter="grace" class="sum-grace${f==='grace'?' active':''}"><b>${counts.grace}</b><span>Vencidas · período de gracia</span></button><button type="button" data-filter="late" class="sum-late${f==='late'?' active':''}"><b>${counts.late}</b><span>${threshold===0?'Vencidas':`Más de ${threshold} días`}</span></button>`;
+    renderChips('due');
     const rows=filterStudents($('#due-search').value,$('#due-filter').value);
     $('#due-table').innerHTML=rosterRows(rows,'dues'); $('#dues-empty').classList.toggle('hidden',rows.length>0); $('.roster-panel .table-wrap',$('#view-cuotas')).classList.toggle('hidden',rows.length===0);
   }
@@ -258,9 +299,34 @@
     $('#reset-demo')?.classList.toggle('hidden',remoteAuthenticated);
     $('#whatsapp-panel').classList.toggle('hidden',!remoteAuthenticated);
   }
+  // Copia de lo último sincronizado: sirve para saber qué cambió en este equipo y combinarlo
+  // con lo que cambió en otro, en lugar de descartar uno de los dos.
+  function snapshot(data) { return JSON.stringify({students:data.students||[],payments:data.payments||[],settings:data.settings||{}}); }
+  function saveBase(data) { try { localStorage.setItem(BASE_KEY,snapshot(data)); } catch {} }
+  function loadBase() { try { return JSON.parse(localStorage.getItem(BASE_KEY)||'null'); } catch { return null; } }
+  function mergeById(baseList,localList,remoteList) {
+    const base=new Map((baseList||[]).map(x=>[x.id,JSON.stringify(x)]));
+    const local=new Map(localList.map(x=>[x.id,x])),remote=new Map(remoteList.map(x=>[x.id,x]));
+    const out=[];const seen=new Set();
+    const decide=id=>{
+      if(seen.has(id))return;seen.add(id);
+      const lv=local.get(id),rv=remote.get(id),inBase=base.has(id);
+      const changedHere=inBase?(!lv||JSON.stringify(lv)!==base.get(id)):Boolean(lv);
+      if(changedHere){if(lv)out.push(lv);}   // cambiado o borrado en este equipo
+      else if(rv)out.push(rv);                // sin cambios acá: vale lo del otro equipo
+    };
+    remoteList.forEach(x=>decide(x.id));localList.forEach(x=>decide(x.id));base.forEach((_,id)=>decide(id));
+    return out;
+  }
+  function mergeStates(base,local,remote) {
+    remote=normalizeState(JSON.parse(JSON.stringify(remote)));
+    const b=base||{students:[],payments:[],settings:remote.settings};
+    const settingsChanged=JSON.stringify(local.settings)!==JSON.stringify(b.settings);
+    return {students:mergeById(b.students,local.students,remote.students),payments:mergeById(b.payments,local.payments,remote.payments),settings:settingsChanged?{...remote.settings,...local.settings}:remote.settings,demo:false};
+  }
   function adoptRemote(data,version) {
     state=normalizeState(data);state.demo=false;
-    sync={version,dirty:false};saveSync();storeLocal();render();
+    sync={version,dirty:false};saveSync();saveBase(state);storeLocal();render();
   }
   async function saveRemoteState() {
     if(!remoteAuthenticated||remoteLoading||state.demo)return false;
@@ -269,12 +335,16 @@
     remoteSaving=true;saveAgain=false;
     const seq=changeSeq;
     try{
+      const sent=snapshot(state);
       const response=await fetch('/api/state',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({data:state,baseVersion:sync.version})});
       const result=await response.json().catch(()=>({}));
       if(response.status===409&&result.data){
-        adoptRemote(result.data,result.version);
-        setCloudStatus('Había cambios hechos desde otro dispositivo: se cargó la versión más reciente.');
-        showToast('Se cargaron cambios de otro dispositivo. Revisá tu último cambio.');
+        // Otro equipo guardó antes: se combinan los cambios de los dos y se vuelve a guardar.
+        state=mergeStates(loadBase(),state,result.data);
+        saveBase(normalizeState(JSON.parse(JSON.stringify(result.data))));
+        sync={version:result.version,dirty:true};saveSync();storeLocal();render();
+        changeSeq++;saveAgain=true;
+        setCloudStatus('Se combinaron tus cambios con los de otro dispositivo.');
         return false;
       }
       if(!response.ok){
@@ -284,7 +354,7 @@
       }
       sync.version=result.version||sync.version;
       if(changeSeq===seq)sync.dirty=false;
-      saveSync();
+      saveSync();try{localStorage.setItem(BASE_KEY,sent);}catch{}
       setCloudStatus(`Sincronizado con Neon · ${new Date().toLocaleTimeString("es-AR",{hour:"2-digit",minute:"2-digit"})}`);
       return true;
     }catch(e){setCloudStatus('Sin conexión. Los cambios quedan guardados en este dispositivo y se suben al volver la conexión.');return false;}
@@ -317,9 +387,17 @@
         setCloudStatus('Se combinaron los datos de este dispositivo con los de Neon.');
         updateAccountUI();refreshWhatsappStatus();return saved;
       }
-      const discarded=sync.dirty&&!state.demo;
+      // Cambios pendientes en este equipo y también en otro: se combinan.
+      if(sync.dirty&&!state.demo){
+        state=mergeStates(loadBase(),state,result.data);
+        saveBase(normalizeState(JSON.parse(JSON.stringify(result.data))));
+        sync={version:result.version,dirty:true};saveSync();storeLocal();render();
+        const saved=await saveRemoteState();
+        setCloudStatus('Se combinaron tus cambios con los de otro dispositivo.');
+        updateAccountUI();refreshWhatsappStatus();return saved;
+      }
       adoptRemote(result.data,result.version);
-      setCloudStatus(discarded?'Había cambios en otro dispositivo: se cargó la versión de Neon.':'Conectado a Neon. Los datos están sincronizados.');
+      setCloudStatus('Conectado a Neon. Los datos están sincronizados.');
       updateAccountUI();refreshWhatsappStatus();return true;
     }
     // Base vacía: se sube lo que haya en este dispositivo (sin los datos de ejemplo).
@@ -327,6 +405,29 @@
     sync={version:null,dirty:true};saveSync();storeLocal();render();
     const saved=await saveRemoteState();updateAccountUI();refreshWhatsappStatus();return saved;
   }
+  // Mantiene cada equipo al día: trae lo que se cambió en otro (cada 30 s con la app a la vista
+  // y al volver a ella) y recalcula los estados cuando cambia el día.
+  let renderedDay=localISO();
+  async function pullRemote() {
+    if(localISO()!==renderedDay){renderedDay=localISO();render();}
+    if(!remoteAuthenticated||remoteLoading||remoteSaving||document.visibilityState!=='visible')return;
+    if(sync.dirty){saveRemoteState();return;}
+    try{
+      const response=await fetch('/api/state',{cache:'no-store'});
+      if(response.status===401){remoteAuthenticated=false;showLogin('La sesión venció. Ingresá de nuevo.');return;}
+      if(!response.ok)return;
+      const result=await response.json();
+      if(result.data&&result.version&&result.version!==sync.version&&!sync.dirty&&!remoteSaving){
+        adoptRemote(result.data,result.version);
+        if($('#notice-modal').open)renderNotices();
+        setCloudStatus(`Actualizado con cambios de otro dispositivo · ${new Date().toLocaleTimeString('es-AR',{hour:'2-digit',minute:'2-digit'})}`);
+      }
+    }catch{}
+  }
+  setInterval(pullRemote,30000);
+  document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')pullRemote();});
+  window.addEventListener('focus',pullRemote);
+
   // ---- Pantalla de inicio de sesión ----
   function setAuthMode(mode) {
     document.body.classList.remove('auth-checking','authenticated','offline-local');
@@ -444,6 +545,7 @@
     $('#student-whatsapp-optin').checked=Boolean(student?.whatsappOptIn);
     $('#student-phone').setCustomValidity('');
     $('#student-delete').classList.toggle('hidden',!student);
+    updateDueHint();
     $('#student-modal').showModal();
   }
   function openPayment(studentId='') {
@@ -507,15 +609,21 @@
     runOCR(selectedFile);
   }
 
-  $$('.nav-item').forEach(b=>b.addEventListener('click',()=>{if(b.dataset.view)setView(b.dataset.view);else if(b.id==='reminders-nav')openNotices();}));
+  $$('.nav-item').forEach(b=>b.addEventListener('click',()=>{if(b.dataset.view)setView(b.dataset.view);else if(b.dataset.action==='notices')openNotices();}));
   $('#notices-open').addEventListener('click',openNotices);
   $('#notice-settings').addEventListener('click',()=>{$('#notice-modal').close();openAccount();});
   $('#notice-modal').addEventListener('click',e=>{
     const send=e.target.closest('[data-notice-send]');
     if(send){setTimeout(()=>markNotice(send.dataset.noticeSend,true),300);return;}
-    const undo=e.target.closest('[data-notice-undo]');if(undo)markNotice(undo.dataset.noticeUndo,false);
+    const undo=e.target.closest('[data-notice-undo]');if(undo){markNotice(undo.dataset.noticeUndo,false);return;}
+    const skip=e.target.closest('[data-notice-skip]');if(skip){skipNotice(skip.dataset.noticeSkip,true);return;}
+    const unskip=e.target.closest('[data-notice-unskip]');if(unskip)skipNotice(unskip.dataset.noticeUnskip,false);
   });
   $$('[data-goto]').forEach(b=>b.addEventListener('click',()=>setView(b.dataset.goto)));
+  const backdrop=Object.assign(document.createElement('div'),{className:'sidebar-backdrop'});document.body.appendChild(backdrop);
+  const syncBackdrop=()=>backdrop.classList.toggle('show',$('#sidebar').classList.contains('open'));
+  new MutationObserver(syncBackdrop).observe($('#sidebar'),{attributes:true,attributeFilter:['class']});
+  backdrop.addEventListener('click',()=>$('#sidebar').classList.remove('open'));
   $('#menu-toggle').addEventListener('click',()=>$('#sidebar').classList.toggle('open'));
   function openAccount(){updateAccountUI();$('#account-modal').showModal();refreshWhatsappStatus();}
   $('#account-open').addEventListener('click',openAccount);
@@ -570,6 +678,16 @@
   $$('[data-open="student"]').forEach(b=>b.addEventListener('click',()=>openStudent()));
   $$('[data-open="payment"]').forEach(b=>b.addEventListener('click',()=>openPayment()));
   $$('[data-close]').forEach(b=>b.addEventListener('click',()=>b.closest('dialog').close()));
+  $$('[data-chips-for]').forEach(box=>box.addEventListener('click',e=>{const b=e.target.closest('[data-filter]');if(b)applyFilter(box.dataset.chipsFor,b.dataset.filter);}));
+  $('#due-summary').addEventListener('click',e=>{const b=e.target.closest('[data-filter]');if(!b)return;applyFilter('due',$('#due-filter').value===b.dataset.filter?'all':b.dataset.filter);});
+  const openCard=card=>{
+    $('#student-search').value='';setView('alumnos');applyFilter('student',card.dataset.cardFilter);
+    window.scrollTo({top:0,behavior:'smooth'});
+  };
+  $$('[data-card-filter]').forEach(card=>{
+    card.addEventListener('click',()=>openCard(card));
+    card.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();openCard(card);}});
+  });
   $('#student-search').addEventListener('input',renderStudents);$('#student-filter').addEventListener('change',renderStudents);
   $('#due-search').addEventListener('input',renderDues);$('#due-filter').addEventListener('change',renderDues);$('#payment-search').addEventListener('input',renderReceipts);
   document.addEventListener('click',e=>{
@@ -584,6 +702,14 @@
     if(state.demo){state={students:[],payments:[],settings:{...state.settings},demo:false};}
   }
   $('#student-phone').addEventListener('input',()=>$('#student-phone').setCustomValidity(''));
+  function updateDueHint() {
+    const value=$('#student-last-payment').value,hint=$('#student-due-hint');
+    if(!value){hint.textContent='Sin fecha: figura como "Sin pagos".';hint.className='help-copy due-hint';return;}
+    const probe={lastPayment:value},st=studentStatus(probe);
+    hint.textContent=`Vence el ${formatDate(dueISO(probe))} · ${st.key==='current'?'Al día':st.detail}`;
+    hint.className=`help-copy due-hint due-${st.key}`;
+  }
+  $('#student-last-payment').addEventListener('input',updateDueHint);$('#student-last-payment').addEventListener('change',updateDueHint);
   $('#student-form').addEventListener('submit',e=>{
     e.preventDefault();const id=$('#student-id').value;
     const name=$('#student-name').value.trim();
@@ -631,8 +757,10 @@
     if(selectedFile){const saved=await saveFile(receiptId,selectedFile);if(!saved){showToast('No se pudo guardar la foto; probá con una imagen más chica.');return;}}
     const payment={id,studentId,date,amount,note:$('#payment-note').value.trim(),receiptId};
     state.payments.push(payment);
-    if(!student.lastPayment||payment.date>=student.lastPayment)student.lastPayment=payment.date;
-    persist();resetPaymentForm();$('#payment-modal').close();render();showToast('Pago registrado y cuota actualizada.');
+    const updated=!student.lastPayment||payment.date>=student.lastPayment;
+    if(updated)student.lastPayment=payment.date;
+    persist();resetPaymentForm();$('#payment-modal').close();render();
+    showToast(updated?`Pago registrado. Próximo vencimiento: ${formatDate(dueISO(student))}.`:`Pago registrado. El vencimiento no cambió: ya tenía un pago más reciente (${formatDate(student.lastPayment)}).`);
   });
   $('#choose-file').addEventListener('click',()=>$('#receipt-file').click());$('#receipt-file').addEventListener('change',e=>selectReceipt(e.target.files[0]));
   const upload=$('#upload-box');upload.addEventListener('dragover',e=>{e.preventDefault();upload.style.borderColor='var(--cyan)'});upload.addEventListener('dragleave',()=>upload.style.borderColor='');upload.addEventListener('drop',e=>{e.preventDefault();upload.style.borderColor='';selectReceipt(e.dataTransfer.files[0]);});
