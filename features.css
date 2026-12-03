@@ -195,3 +195,24 @@ body.offline-local .offline-banner{display:block;position:fixed;left:50%;bottom:
 .notices-soon{border-color:#5d4c12;color:#f4ca33}
 .notices-soon .notices-badge{background:#2a2410;color:#f4ca33}
 @media(max-width:700px){.heading-actions{flex-wrap:wrap}.heading-actions .notices-open{flex:1 1 auto}}
+
+/* Editor del mensaje de los avisos */
+.message-editor{margin:0 0 14px;border:1px solid #2c2c31;border-radius:10px;background:#141416}
+.message-editor summary{list-style:none;display:flex;align-items:center;justify-content:space-between;gap:10px;padding:11px 13px;cursor:pointer;font-weight:700;font-size:13px;color:#d6d6da;-webkit-tap-highlight-color:transparent}
+.message-editor summary::-webkit-details-marker{display:none}
+.message-editor summary::after{content:"▾";color:#8b8b93;margin-left:auto;transition:transform .15s}
+.message-editor[open] summary::after{transform:rotate(180deg)}
+.message-editor summary small{color:#f4ca33;font-size:11px;font-weight:700}
+.message-body{display:grid;gap:9px;padding:0 13px 13px}
+.message-title{font-size:12px;color:#9b9ba2}
+.message-body textarea{width:100%;min-height:128px;resize:vertical;background:#0f0f11;border:1px solid #333339;border-radius:8px;color:var(--text);padding:10px 12px;font:14px/1.5 var(--font)}
+.message-body textarea:focus{outline:none;border-color:var(--cyan)}
+.message-meta{display:flex;justify-content:space-between;font-size:11px;color:#8b8b93}
+.message-tags{display:flex;flex-wrap:wrap;gap:6px}
+.message-tags .chip{height:30px;font-size:12px}
+.message-preview-label{margin:4px 0 0;font-size:12px;color:#9b9ba2}
+.message-preview{background:#0b3d2f;color:#eafff6;border-radius:10px 10px 10px 2px;padding:10px 12px;font-size:13px;line-height:1.5;white-space:pre-wrap;max-width:92%}
+.message-actions{display:flex;align-items:center;justify-content:flex-end;gap:12px}
+.message-actions .button{margin-top:0;height:40px}
+.message-actions .button[disabled]{opacity:.45;cursor:default}
+@media(max-width:700px){.message-body textarea{font-size:16px}.message-actions .button{flex:1}}

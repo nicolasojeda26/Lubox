@@ -110,25 +110,41 @@
     return `https://wa.me/${number}?text=${encodeURIComponent(reminderMessage(student))}`;
   }
   // Mismo texto que la plantilla aprobada en Meta (lubox_cuota_atrasada).
-  function reminderMessage(student) {
+  // ---- Textos de los avisos (editables desde Avisos → Editar mensaje) ----
+  const DEFAULT_MESSAGES={
+    late:'Hola {nombre}, tu cuota está vencida hace {dias}. Te escribimos de Lubox Cross para que, cuando puedas, regularices tu situación en el gimnasio o nos envíes el comprobante por este medio. Si ya abonaste, desestimá este mensaje. ¡Gracias!',
+    soon:'Hola {nombre}, te recordamos que tu cuota de Lubox Cross {cuando}. Podés abonarla en el gimnasio o enviarnos el comprobante por este medio. Si ya abonaste, desestimá este mensaje. ¡Gracias!'
+  };
+  const MESSAGE_SETTING={late:'messageLate',soon:'messageSoon'};
+  const MESSAGE_TAGS=[
+    ['{nombre}','Nombre','Martina'],
+    ['{nombre_completo}','Nombre y apellido','Martina López'],
+    ['{dias}','Días de atraso','20 días'],
+    ['{cuando}','Cuándo vence','vence mañana'],
+    ['{vencimiento}','Fecha de vencimiento','06/12'],
+    ['{monto}','Valor de la cuota','$ 33.000']
+  ];
+  function messageTemplate(kind) { const t=state.settings?.[MESSAGE_SETTING[kind]];return typeof t==='string'&&t.trim()?t:DEFAULT_MESSAGES[kind]; }
+  function fillMessage(template,student) {
+    const name=String(student.name||'').trim(),first=name.split(/\s+/)[0]||'';
     const overdue=Math.max(0,dayDiff(dueISO(student)));
-    const firstName=String(student.name||'').trim().split(/\s+/)[0]||'';
-    return `Hola ${firstName}, tu cuota está vencida hace ${overdue} ${overdue===1?'día':'días'}. Te escribimos de Lubox Cross para que, cuando puedas, regularices tu situación en el gimnasio o nos envíes el comprobante por este medio. Si ya abonaste, desestimá este mensaje. ¡Gracias!`;
+    const [,m,d]=(dueISO(student)||'--').split('-');
+    const values={nombre:first,nombre_completo:name,dias:`${overdue} ${overdue===1?'día':'días'}`,cuando:dueWords(student),vencimiento:d&&m?`${d}/${m}`:'',monto:student.fee?money(student.fee):''};
+    return template.replace(/\{(nombre_completo|nombre|dias|cuando|vencimiento|monto)\}/gi,(_,key)=>values[key.toLowerCase()]).replace(/[ \t]{2,}/g,' ').trim();
   }
+  function reminderMessage(student) { return fillMessage(messageTemplate('late'),student); }
   // Aviso preventivo: unos días antes de que venza la cuota.
   function preReminderDays() { const v=Number(state.settings?.preReminderDays); return Number.isFinite(v)?Math.max(1,Math.min(10,Math.round(v))):3; }
   function dueWords(student) {
     const left=-dayDiff(dueISO(student));
-    if(left<=0)return 'vence hoy';
+    if(left<0){const ago=-left;return `venció hace ${ago} ${ago===1?'día':'días'}`;}
+    if(left===0)return 'vence hoy';
     if(left===1)return 'vence mañana';
     const [y,m,d]=dueISO(student).split('-').map(Number);
     const weekday=new Date(y,m-1,d).toLocaleDateString('es-AR',{weekday:'long'});
     return `vence el ${weekday} ${String(d).padStart(2,'0')}/${String(m).padStart(2,'0')} (en ${left} días)`;
   }
-  function preReminderMessage(student) {
-    const firstName=String(student.name||'').trim().split(/\s+/)[0]||'';
-    return `Hola ${firstName}, te recordamos que tu cuota de Lubox Cross ${dueWords(student)}. Podés abonarla en el gimnasio o enviarnos el comprobante por este medio. Si ya abonaste, desestimá este mensaje. ¡Gracias!`;
-  }
+  function preReminderMessage(student) { return fillMessage(messageTemplate('soon'),student); }
   // ---- Avisos del día (se envían a mano desde el WhatsApp del gimnasio) ----
   // Dos tipos: 'late' (cuota atrasada) y 'soon' (vence en los próximos días).
   const NOTICE={
@@ -179,6 +195,44 @@
     $('#notice-skip-title').classList.toggle('hidden',skipped.length===0);
     $('#notice-skip').innerHTML=skipped.map(s=>row(s,'skip')).join('');
     $('#notice-count').textContent=pendingNotices('late').length+pendingNotices('soon').length;
+    if($('#message-editor').open||editorKind!==noticeTab)renderMessageEditor();
+  }
+  // Editor del mensaje de la pestaña actual, con vista previa en vivo.
+  let editorKind=null;
+  function sampleStudent(kind) {
+    const real=pendingNotices(kind)[0]||noticeCandidates(kind)[0];
+    if(real)return real;
+    const due=new Date();due.setDate(due.getDate()+(kind==='soon'?1:20));
+    const last=new Date(due);last.setDate(last.getDate()-BILLING_DAYS);
+    return {name:'Martina López',fee:33000,lastPayment:localISO(last),phone:''};
+  }
+  function renderMessageEditor(force) {
+    const kind=noticeTab,box=$('#message-text');
+    if(force||editorKind!==kind){box.value=messageTemplate(kind);editorKind=kind;}
+    $('#message-editor-title').textContent=kind==='soon'?'Mensaje de "Por vencer"':'Mensaje de "Atrasadas"';
+    const example=sampleStudent(kind);
+    $('#message-preview-who').textContent=example.phone?example.name:'un alumno de ejemplo';
+    $('#message-preview').textContent=fillMessage(box.value.trim()?box.value:DEFAULT_MESSAGES[kind],example);
+    const changed=box.value!==messageTemplate(kind);
+    $('#message-save').disabled=!changed||!box.value.trim();
+    $('#message-dirty').classList.toggle('hidden',!changed);
+    $('#message-reset').classList.toggle('hidden',box.value===DEFAULT_MESSAGES[kind]);
+    $('#message-count').textContent=`${box.value.length}/1000`;
+  }
+  function insertTag(tag) {
+    const box=$('#message-text'),start=box.selectionStart??box.value.length,end=box.selectionEnd??start;
+    const before=box.value.slice(0,start),after=box.value.slice(end);
+    const pad=before&&!/\s$/.test(before)?' ':'';
+    box.value=(before+pad+tag+after).slice(0,1000);
+    const pos=(before+pad+tag).length;box.focus();box.setSelectionRange(pos,pos);renderMessageEditor();
+  }
+  function saveMessage() {
+    const kind=noticeTab,text=$('#message-text').value.trim();
+    if(!text){showToast('El mensaje no puede quedar vacío.');return;}
+    const key=MESSAGE_SETTING[kind];
+    if(text===DEFAULT_MESSAGES[kind])delete state.settings[key];else state.settings[key]=text;
+    persist();render();renderNotices();renderMessageEditor(true);
+    showToast('Mensaje guardado. Los próximos avisos salen con este texto.');
   }
   function openNotices(kind) {
     noticeTab=kind==='soon'||kind==='late'?kind:(pendingNotices('late').length||!pendingNotices('soon').length?'late':'soon');
@@ -652,7 +706,17 @@
   $$('.nav-item').forEach(b=>b.addEventListener('click',()=>{if(b.dataset.view)setView(b.dataset.view);else if(b.dataset.action==='notices')openNotices();}));
   $('#notices-open').addEventListener('click',()=>openNotices('late'));
   $('#notices-soon').addEventListener('click',()=>openNotices('soon'));
-  $$('[data-notice-tab]').forEach(b=>b.addEventListener('click',()=>{noticeTab=b.dataset.noticeTab;renderNotices();}));
+  $$('[data-notice-tab]').forEach(b=>b.addEventListener('click',()=>{
+    if(noticeTab!==b.dataset.noticeTab&&$('#message-text').value!==messageTemplate(noticeTab)&&!confirm('Tenés cambios sin guardar en el mensaje. ¿Descartarlos?'))return;
+    noticeTab=b.dataset.noticeTab;editorKind=null;renderNotices();
+  }));
+  $('#message-tags').innerHTML=MESSAGE_TAGS.map(([tag,label,example])=>`<button type="button" class="chip" data-insert="${tag}" title="Ej.: ${escapeHTML(example)}">+ ${label}</button>`).join('');
+  $('#message-tags').addEventListener('click',e=>{const b=e.target.closest('[data-insert]');if(b)insertTag(b.dataset.insert);});
+  $('#message-text').addEventListener('input',()=>renderMessageEditor());
+  $('#message-editor').addEventListener('toggle',()=>{if($('#message-editor').open)renderMessageEditor();});
+  $('#message-save').addEventListener('click',saveMessage);
+  $('#message-reset').addEventListener('click',()=>{$('#message-text').value=DEFAULT_MESSAGES[noticeTab];renderMessageEditor();});
+  $('#notice-modal').addEventListener('close',()=>{editorKind=null;$('#message-editor').open=false;});
   $('#notice-settings').addEventListener('click',()=>{$('#notice-modal').close();openAccount();});
   $('#notice-modal').addEventListener('click',e=>{
     const send=e.target.closest('[data-notice-send]');
