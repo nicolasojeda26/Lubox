@@ -115,45 +115,83 @@
     const firstName=String(student.name||'').trim().split(/\s+/)[0]||'';
     return `Hola ${firstName}, tu cuota está vencida hace ${overdue} ${overdue===1?'día':'días'}. Te escribimos de Lubox Cross para que, cuando puedas, regularices tu situación en el gimnasio o nos envíes el comprobante por este medio. Si ya abonaste, desestimá este mensaje. ¡Gracias!`;
   }
-  // ---- Avisos del día (se envían a mano desde el WhatsApp del gimnasio) ----
-  function manualSentFor(student) { return student.manualReminder&&student.manualReminder.dueDate===dueISO(student)?student.manualReminder:null; }
-  function noticeCandidates() {
-    return state.students.filter(s=>studentStatus(s).key==='late'&&normalizePhone(s.phone)&&!s.whatsappOptOutAt)
-      .sort((a,b)=>dayDiff(dueISO(b))-dayDiff(dueISO(a)));
+  // Aviso preventivo: unos días antes de que venza la cuota.
+  function preReminderDays() { const v=Number(state.settings?.preReminderDays); return Number.isFinite(v)?Math.max(1,Math.min(10,Math.round(v))):3; }
+  function dueWords(student) {
+    const left=-dayDiff(dueISO(student));
+    if(left<=0)return 'vence hoy';
+    if(left===1)return 'vence mañana';
+    const [y,m,d]=dueISO(student).split('-').map(Number);
+    const weekday=new Date(y,m-1,d).toLocaleDateString('es-AR',{weekday:'long'});
+    return `vence el ${weekday} ${String(d).padStart(2,'0')}/${String(m).padStart(2,'0')} (en ${left} días)`;
   }
-  function skippedFor(student) { return student.skipReminder&&student.skipReminder.dueDate===dueISO(student)?student.skipReminder:null; }
-  function pendingNotices() { return noticeCandidates().filter(s=>!manualSentFor(s)&&!skippedFor(s)); }
+  function preReminderMessage(student) {
+    const firstName=String(student.name||'').trim().split(/\s+/)[0]||'';
+    return `Hola ${firstName}, te recordamos que tu cuota de Lubox Cross ${dueWords(student)}. Podés abonarla en el gimnasio o enviarnos el comprobante por este medio. Si ya abonaste, desestimá este mensaje. ¡Gracias!`;
+  }
+  // ---- Avisos del día (se envían a mano desde el WhatsApp del gimnasio) ----
+  // Dos tipos: 'late' (cuota atrasada) y 'soon' (vence en los próximos días).
+  const NOTICE={
+    late:{sent:'manualReminder',skip:'skipReminder',message:reminderMessage,
+      candidates:()=>state.students.filter(s=>studentStatus(s).key==='late'),
+      detail:s=>{const d=dayDiff(dueISO(s));return `${d} ${d===1?'día':'días'} de atraso`;},
+      empty:'✓ No hay cuotas atrasadas para avisar.'},
+    soon:{sent:'preReminder',skip:'preSkip',message:preReminderMessage,
+      candidates:()=>state.students.filter(s=>{const d=dayDiff(dueISO(s));return s.lastPayment&&d<=0&&d>=-preReminderDays();}),
+      detail:s=>{const w=dueWords(s);return w.charAt(0).toUpperCase()+w.slice(1);},
+      empty:'✓ No hay cuotas por vencer para avisar.'}
+  };
+  let noticeTab='late';
+  function noticeRecord(student,kind,field) { const r=student[NOTICE[kind][field]];return r&&r.dueDate===dueISO(student)?r:null; }
+  function manualSentFor(student) { return noticeRecord(student,'late','sent'); }
+  function skippedFor(student) { return noticeRecord(student,'late','skip'); }
+  function noticeCandidates(kind='late') {
+    return NOTICE[kind].candidates().filter(s=>normalizePhone(s.phone)&&!s.whatsappOptOutAt)
+      .sort((a,b)=>kind==='late'?dayDiff(dueISO(b))-dayDiff(dueISO(a)):dueISO(a).localeCompare(dueISO(b))||a.name.localeCompare(b.name,'es'));
+  }
+  function pendingNotices(kind='late') { return noticeCandidates(kind).filter(s=>!noticeRecord(s,kind,'sent')&&!noticeRecord(s,kind,'skip')); }
+  function noticeLink(student,kind) {
+    const number=normalizePhone(student.phone);if(!number)return '';
+    return `https://wa.me/${number}?text=${encodeURIComponent(NOTICE[kind].message(student))}`;
+  }
   function renderNotices() {
-    const all=noticeCandidates(),pending=all.filter(s=>!manualSentFor(s)&&!skippedFor(s)),done=all.filter(s=>manualSentFor(s)),skipped=all.filter(s=>!manualSentFor(s)&&skippedFor(s));
+    const kind=noticeTab,cfg=NOTICE[kind];
+    const all=noticeCandidates(kind),sentOf=s=>noticeRecord(s,kind,'sent'),skipOf=s=>noticeRecord(s,kind,'skip');
+    const pending=all.filter(s=>!sentOf(s)&&!skipOf(s)),done=all.filter(s=>sentOf(s)),skipped=all.filter(s=>!sentOf(s)&&skipOf(s));
+    $$('[data-notice-tab]').forEach(b=>{const on=b.dataset.noticeTab===kind;b.classList.toggle('active',on);b.setAttribute('aria-selected',on);});
+    $('#notice-tab-late-count').textContent=pendingNotices('late').length;
+    $('#notice-tab-soon-count').textContent=pendingNotices('soon').length;
+    $('#notice-tab-soon-label').textContent=`Por vencer · ${preReminderDays()} días`;
     const gym=state.settings.gymWhatsapp?formatPhone(normalizePhone(state.settings.gymWhatsapp)):'';
-    $('#notice-from').innerHTML=gym?`Se envían desde el WhatsApp abierto en este dispositivo. Usá el del gimnasio: <b>${escapeHTML(gym)}</b>.`:'Se envían desde el WhatsApp abierto en este dispositivo. Cargá el número del gimnasio en la configuración de avisos.';
-    const row=(s,sent)=>{
-      const days=dayDiff(dueISO(s));
-      const when=sent?new Date(sent.sentAt).toLocaleString('es-AR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}):'';
-      const who=`<div class="notice-who"><b>${escapeHTML(s.name)}</b><span>${days} ${days===1?'día':'días'} de atraso · ${escapeHTML(formatPhone(normalizePhone(s.phone)))}</span></div>`;
-      if(sent==='skip')return `<li class="notice-row sent">${who}<span class="notice-skipped">No se avisa</span><button class="link-button notice-undo" type="button" data-notice-unskip="${escapeHTML(s.id)}">Volver a la lista</button></li>`;
-      if(sent)return `<li class="notice-row sent">${who}<span class="notice-done">✓ Avisado ${escapeHTML(when)}</span><button class="link-button notice-undo" type="button" data-notice-undo="${escapeHTML(s.id)}">Deshacer</button></li>`;
-      return `<li class="notice-row">${who}<div class="notice-actions"><a class="button button-primary notice-send" href="${escapeHTML(whatsappLink(s))}" target="_blank" rel="noopener" data-notice-send="${escapeHTML(s.id)}">Enviar por WhatsApp <span>↗</span></a><button class="button button-quiet notice-skip" type="button" data-notice-skip="${escapeHTML(s.id)}">No avisar</button></div></li>`;
+    $('#notice-from').innerHTML=(kind==='soon'?`Recordatorio para quienes tienen la cuota por vencer en los próximos ${preReminderDays()} días. `:'')+(gym?`Se envían desde el WhatsApp abierto en este dispositivo. Usá el del gimnasio: <b>${escapeHTML(gym)}</b>.`:'Se envían desde el WhatsApp abierto en este dispositivo. Cargá el número del gimnasio en la configuración de avisos.');
+    const row=(s,state_)=>{
+      const rec=state_==='sent'?sentOf(s):null;
+      const when=rec?new Date(rec.sentAt).toLocaleString('es-AR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}):'';
+      const who=`<div class="notice-who"><b>${escapeHTML(s.name)}</b><span>${escapeHTML(cfg.detail(s))} · ${escapeHTML(formatPhone(normalizePhone(s.phone)))}</span></div>`;
+      const id=escapeHTML(s.id);
+      if(state_==='skip')return `<li class="notice-row sent">${who}<span class="notice-skipped">No se avisa</span><button class="link-button notice-undo" type="button" data-notice-unskip="${id}">Volver a la lista</button></li>`;
+      if(state_==='sent')return `<li class="notice-row sent">${who}<span class="notice-done">✓ Avisado ${escapeHTML(when)}</span><button class="link-button notice-undo" type="button" data-notice-undo="${id}">Deshacer</button></li>`;
+      return `<li class="notice-row">${who}<div class="notice-actions"><a class="button button-primary notice-send" href="${escapeHTML(noticeLink(s,kind))}" target="_blank" rel="noopener" data-notice-send="${id}">Enviar por WhatsApp <span>↗</span></a><button class="button button-quiet notice-skip" type="button" data-notice-skip="${id}">No avisar</button></div></li>`;
     };
-    $('#notice-pending').innerHTML=pending.length?pending.map(s=>row(s,null)).join(''):'<li class="notice-empty">✓ No hay avisos pendientes por hoy.</li>';
+    $('#notice-pending').innerHTML=pending.length?pending.map(s=>row(s,null)).join(''):`<li class="notice-empty">${cfg.empty}</li>`;
     $('#notice-done-title').classList.toggle('hidden',done.length===0);
-    $('#notice-done').innerHTML=done.map(s=>row(s,manualSentFor(s))).join('');
+    $('#notice-done').innerHTML=done.map(s=>row(s,'sent')).join('');
     $('#notice-skip-title').classList.toggle('hidden',skipped.length===0);
     $('#notice-skip').innerHTML=skipped.map(s=>row(s,'skip')).join('');
-    $('#notice-count').textContent=pending.length;
+    $('#notice-count').textContent=pendingNotices('late').length+pendingNotices('soon').length;
   }
-  function openNotices() { renderNotices(); $('#sidebar').classList.remove('open'); $('#notice-modal').showModal(); }
-  function skipNotice(id,skip) {
+  function openNotices(kind) {
+    noticeTab=kind==='soon'||kind==='late'?kind:(pendingNotices('late').length||!pendingNotices('soon').length?'late':'soon');
+    renderNotices(); $('#sidebar').classList.remove('open'); $('#notice-modal').showModal();
+  }
+  function setNoticeRecord(id,field,value) {
     const student=state.students.find(s=>s.id===id);if(!student)return;
-    if(skip)student.skipReminder={dueDate:dueISO(student),at:new Date().toISOString()};else delete student.skipReminder;
+    const key=NOTICE[noticeTab][field];
+    if(value)student[key]={dueDate:dueISO(student),[field==='sent'?'sentAt':'at']:new Date().toISOString()};else delete student[key];
     persist();render();renderNotices();
   }
-  function markNotice(id,sent) {
-    const student=state.students.find(s=>s.id===id);if(!student)return;
-    if(sent)student.manualReminder={dueDate:dueISO(student),sentAt:new Date().toISOString()};
-    else delete student.manualReminder;
-    persist();render();renderNotices();
-  }
+  function skipNotice(id,skip) { setNoticeRecord(id,'skip',skip); }
+  function markNotice(id,sent) { setNoticeRecord(id,'sent',sent); }
   // Botón para escribirle a mano desde el WhatsApp del celular (no depende del aviso automático).
   function whatsappAction(student) {
     const key=studentStatus(student).key;
@@ -185,9 +223,10 @@
     $('#stat-total').textContent=state.students.length; $('#stat-current').textContent=counts.current;
     $('#stat-soon').textContent=counts.soon; $('#stat-late').textContent=counts.late;
     $('#late-count').textContent=counts.late; $('#nav-students').textContent=state.students.length;
-    const pendingCount=pendingNotices().length;
+    const lateCount=pendingNotices('late').length,soonCount=pendingNotices('soon').length,pendingCount=lateCount+soonCount;
     $$('.whatsapp-count').forEach(el=>{el.textContent=pendingCount;el.classList.toggle('hidden',pendingCount===0);});
-    $('#notices-open-count').textContent=pendingCount;$('#notices-open').classList.toggle('hidden',pendingCount===0);
+    $('#notices-open-count').textContent=lateCount;$('#notices-open').classList.toggle('hidden',lateCount===0);
+    $('#notices-soon-count').textContent=soonCount;$('#notices-soon').classList.toggle('hidden',soonCount===0);
     const threshold=reminderThreshold();
     const lateText=threshold===0?'Cuota vencida':`Más de ${threshold} ${threshold===1?'día':'días'} de vencida`;
     $('#late-caption').textContent=threshold===0?'Desde el día siguiente al vencimiento':`Más de ${threshold} ${threshold===1?'día':'días'} desde su vencimiento`;
@@ -290,6 +329,7 @@
     if(!$('#reminders-enabled'))return;
     $('#reminders-enabled').checked=Boolean(state.settings?.whatsappRemindersEnabled);
     $('#reminder-days').value=reminderThreshold();
+    $('#pre-reminder-days').value=preReminderDays();
     $('#gym-whatsapp').value=state.settings.gymWhatsapp?formatPhone(normalizePhone(state.settings.gymWhatsapp)):'';
     $('#reminders-enabled').disabled=!remoteAuthenticated;
     $('#cloud-login').classList.add('hidden');
@@ -610,7 +650,9 @@
   }
 
   $$('.nav-item').forEach(b=>b.addEventListener('click',()=>{if(b.dataset.view)setView(b.dataset.view);else if(b.dataset.action==='notices')openNotices();}));
-  $('#notices-open').addEventListener('click',openNotices);
+  $('#notices-open').addEventListener('click',()=>openNotices('late'));
+  $('#notices-soon').addEventListener('click',()=>openNotices('soon'));
+  $$('[data-notice-tab]').forEach(b=>b.addEventListener('click',()=>{noticeTab=b.dataset.noticeTab;renderNotices();}));
   $('#notice-settings').addEventListener('click',()=>{$('#notice-modal').close();openAccount();});
   $('#notice-modal').addEventListener('click',e=>{
     const send=e.target.closest('[data-notice-send]');
@@ -665,7 +707,9 @@
     const enabling=$('#reminders-enabled').checked&&!state.settings.whatsappRemindersEnabled;
     const gymRaw=$('#gym-whatsapp').value.trim(),gymDigits=normalizePhone(gymRaw);
     if(gymRaw&&!gymDigits){showToast('Revisá el WhatsApp del gimnasio: escribilo con característica.');return;}
-    state.settings={...state.settings,reminderDays:days,whatsappRemindersEnabled:$('#reminders-enabled').checked,gymWhatsapp:gymDigits?`+${gymDigits}`:''};
+    const preDays=Number($('#pre-reminder-days').value);
+    if(!Number.isInteger(preDays)||preDays<1||preDays>10){showToast('Elegí entre 1 y 10 días para el aviso antes del vencimiento.');return;}
+    state.settings={...state.settings,reminderDays:days,preReminderDays:preDays,whatsappRemindersEnabled:$('#reminders-enabled').checked,gymWhatsapp:gymDigits?`+${gymDigits}`:''};
     persist();
     render();$('#account-modal').close();
     showToast(remoteAuthenticated?(enabling?'Avisos activados. Se envían todos los días a las 10:00.':'Configuración sincronizada.'):'Plazo de aviso guardado en este dispositivo.');
